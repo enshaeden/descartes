@@ -39,6 +39,7 @@ Key runtime components:
 - `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, mock provisioning target, and provider connectors
 - `config/`: application catalog, role baselines, break-glass policy, and IAM control-plane config
 - `data/`: sample users for demo import
+- `docs/`: interface and internal service documentation
 - `architecture/decisions.md`: design decisions, tradeoffs, rollback approach, and limitations
 
 ## Repository layout
@@ -54,6 +55,9 @@ identity-lifecycle-lab/
 │   └── roles.yaml
 ├── data/
 │   └── sample_users.json
+├── docs/
+│   ├── api.md
+│   └── service-api.md
 ├── scripts/
 │   └── run_demo.sh
 ├── src/
@@ -94,6 +98,21 @@ If you prefer the module entry point instead of the installed script:
 ```bash
 python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
+
+## Interface documentation
+
+The current interface surface is documented explicitly in:
+
+- [`docs/api.md`](docs/api.md): CLI command inventory, Flask route inventory, route semantics, and stability notes
+- [`docs/service-api.md`](docs/service-api.md): the internal `IdentityLifecycleService` method surface used by the CLI and Web UI
+
+Current interface boundaries:
+
+- the CLI is the primary scriptable interface
+- the Flask app exposes server-rendered UI routes plus a minimal `/healthz` endpoint
+- the application service is the internal control-plane API inside the process
+
+A formal external REST API is not the primary interface today. The README still treats that as future work rather than a current supported contract.
 
 ## CLI demo flows
 
