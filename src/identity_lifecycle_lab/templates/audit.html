@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Audit Verification</h2>
+        <p>Hash-chain validation status for the append-only audit log.</p>
+      </div>
+      <p class="verification {{ 'valid' if audit_status.audit_chain_valid else 'invalid' }}">
+        Audit chain valid: {{ audit_status.audit_chain_valid }}
+      </p>
+      <form class="inline-form" method="get" action="{{ url_for('audit_log') }}">
+        <label>Limit
+          <input type="number" min="1" max="200" name="limit" value="{{ limit }}">
+        </label>
+        <button type="submit">Refresh</button>
+      </form>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <h2>Recent Events</h2>
+      <p>Newest events appear first. Every event is append-only and hash-linked.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Timestamp</th>
+            <th>Event</th>
+            <th>Actor</th>
+            <th>Subject</th>
+            <th>Payload</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for event in audit_events %}
+            <tr>
+              <td>{{ event.event_id }}</td>
+              <td>{{ event.occurred_at }}</td>
+              <td>{{ event.event_type }}</td>
+              <td>{{ event.actor }}</td>
+              <td>{{ event.subject_id }}</td>
+              <td><pre>{{ event.payload | tojson(indent=2) }}</pre></td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="6">No audit events recorded yet.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}
+

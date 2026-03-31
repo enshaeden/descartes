@@ -1,0 +1,39 @@
+applications:
+  google_workspace:
+    display_name: Google Workspace
+    permission_model:
+      legacy_entitlements:
+        - standard_user
+        - groups_admin
+        - security_auditor
+  github:
+    display_name: GitHub Enterprise
+    permission_model:
+      scoped_resources:
+        repository:
+          permissions:
+            - read
+            - write
+            - manage
+          resource_id_pattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+          resource_id_description: owner/repository
+  jira:
+    display_name: Jira Service Management
+    permission_model:
+      legacy_entitlements:
+        - agent
+        - admin
+        - audit_reader
+  okta:
+    display_name: Okta
+    permission_model:
+      legacy_entitlements:
+        - app_admin
+        - security_auditor
+        - super_admin
+  pagerduty:
+    display_name: PagerDuty
+    permission_model:
+      legacy_entitlements:
+        - responder
+        - admin

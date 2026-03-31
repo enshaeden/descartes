@@ -1,0 +1,135 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>User Profile</h2>
+        <p>Current lifecycle record and effective access state.</p>
+      </div>
+      <dl class="detail-grid">
+        <dt>User ID</dt><dd>{{ state.user.user_id }}</dd>
+        <dt>Name</dt><dd>{{ state.user.name }}</dd>
+        <dt>Department</dt><dd>{{ state.user.department }}</dd>
+        <dt>Manager</dt><dd>{{ state.user.manager }}</dd>
+        <dt>Role</dt><dd>{{ state.user.role }}</dd>
+        <dt>Status</dt><dd><span class="status status-{{ state.user.status }}">{{ state.user.status }}</span></dd>
+      </dl>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Change Role</h2>
+        <p>Run a mover event and reconcile baseline access.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('change_role_route', user_id=state.user.user_id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label>New Role
+          <select name="new_role" required>
+            {% for role in role_definitions %}
+              <option value="{{ role.role_id }}" {% if role.role_id == state.user.role %}selected{% endif %}>{{ role.role_id }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button type="submit">Change Role</button>
+      </form>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Grant Break-Glass Access</h2>
+        <p>Temporary emergency elevation with audit evidence and expiry.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('grant_break_glass_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="user_id" value="{{ state.user.user_id }}">
+        <label>Emergency Grant
+          <select name="grant_selection" required>
+            {% for option in break_glass_options %}
+              <option value="{{ encoded_access_value(option) }}">{{ access_label(option) }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Duration (hours)
+          <input type="number" min="1" max="{{ break_glass_max_hours }}" name="hours" value="1" required>
+        </label>
+        <label>Requested By<input name="requested_by" required placeholder="incident.commander"></label>
+        <label>Reason<textarea name="reason" required placeholder="P1 identity outage"></textarea></label>
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button type="submit">Grant Break-Glass</button>
+      </form>
+      <p class="hint">Allowed combinations are enforced by policy. Maximum duration: {{ break_glass_max_hours }} hours.</p>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Terminate User</h2>
+        <p>Run a leaver event and revoke all active access.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('terminate_user_route', user_id=state.user.user_id) }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label>Reason<textarea name="reason" required placeholder="employment ended"></textarea></label>
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button class="danger" type="submit">Terminate User</button>
+      </form>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel panel-wide">
+      <div class="panel-heading">
+        <h2>Active Grants</h2>
+        <p>Raw grants currently stored for the user, including source and expiry.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Application</th>
+              <th>Resource Type</th>
+              <th>Resource ID</th>
+              <th>Permission</th>
+              <th>Source</th>
+              <th>Expires</th>
+              <th>Granted By</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for grant in state.active_grants %}
+              <tr>
+                <td>{{ grant.app }}</td>
+                <td>{{ grant.resource_type or "n/a" }}</td>
+                <td>{{ grant.resource_id or "n/a" }}</td>
+                <td>{{ grant.permission }}</td>
+                <td>{{ grant.source }}</td>
+                <td>{{ grant.expires_at or "n/a" }}</td>
+                <td>{{ grant.granted_by or "n/a" }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="7">No active grants.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Effective Access</h2>
+        <p>Deduplicated permission view after source reconciliation.</p>
+      </div>
+      <ul class="compact-list">
+        {% for access in state.effective_access %}
+          <li>{{ access_label(access) }}</li>
+        {% else %}
+          <li>No effective access.</li>
+        {% endfor %}
+      </ul>
+    </article>
+  </section>
+{% endblock %}

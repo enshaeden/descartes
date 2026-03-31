@@ -1,0 +1,3 @@
+[console_scripts]
+identity-lifecycle-lab = identity_lifecycle_lab.cli:main
+identity-lifecycle-lab-web = identity_lifecycle_lab.web:main

@@ -1,0 +1,24 @@
+[
+  {
+    "user_id": "u1001",
+    "name": "Avery Chen",
+    "department": "IT",
+    "role": "service_desk_analyst",
+    "manager": "Taylor Morgan"
+  },
+  {
+    "user_id": "u1002",
+    "name": "Jordan Patel",
+    "department": "Identity",
+    "role": "iam_analyst",
+    "manager": "Taylor Morgan"
+  },
+  {
+    "user_id": "u1003",
+    "name": "Riley Gomez",
+    "department": "Platform Engineering",
+    "role": "platform_engineer",
+    "manager": "Sam Rivera"
+  }
+]
+

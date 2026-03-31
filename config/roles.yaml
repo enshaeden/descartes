@@ -1,0 +1,53 @@
+roles:
+  service_desk_analyst:
+    description: Front-line support engineer handling tickets and access triage.
+    baseline_access:
+      - app: google_workspace
+        permission: standard_user
+      - app: jira
+        permission: agent
+      - app: github
+        resource_type: repository
+        resource_id: acme/platform-api
+        permission: read
+  iam_analyst:
+    description: Identity operations analyst responsible for access administration.
+    baseline_access:
+      - app: google_workspace
+        permission: standard_user
+      - app: jira
+        permission: audit_reader
+      - app: okta
+        permission: app_admin
+      - app: github
+        resource_type: repository
+        resource_id: acme/identity-automation
+        permission: read
+  platform_engineer:
+    description: Systems engineer supporting SaaS integrations and incident response.
+    baseline_access:
+      - app: google_workspace
+        permission: standard_user
+      - app: github
+        resource_type: repository
+        resource_id: acme/platform-api
+        permission: write
+      - app: jira
+        permission: admin
+      - app: pagerduty
+        permission: responder
+  security_engineer:
+    description: Security engineering role with audit visibility across the stack.
+    baseline_access:
+      - app: google_workspace
+        permission: security_auditor
+      - app: github
+        resource_type: repository
+        resource_id: acme/platform-api
+        permission: read
+      - app: jira
+        permission: audit_reader
+      - app: okta
+        permission: security_auditor
+      - app: pagerduty
+        permission: responder

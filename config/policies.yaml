@@ -1,0 +1,11 @@
+break_glass:
+  max_duration_hours: 8
+  allowed_permissions:
+    - app: okta
+      permission: super_admin
+    - app: github
+      resource_type: repository
+      resource_id: acme/platform-api
+      permission: manage
+    - app: pagerduty
+      permission: admin

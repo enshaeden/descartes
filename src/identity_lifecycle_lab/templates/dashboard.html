@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="metrics-grid">
+    <article class="metric-card">
+      <span>Total Users</span>
+      <strong>{{ metrics.total_users }}</strong>
+    </article>
+    <article class="metric-card">
+      <span>Active Users</span>
+      <strong>{{ metrics.active_users }}</strong>
+    </article>
+    <article class="metric-card">
+      <span>Terminated Users</span>
+      <strong>{{ metrics.terminated_users }}</strong>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Create User</h2>
+        <p>Provision a new identity and apply baseline access from YAML RBAC.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('create_user_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label>User ID<input name="user_id" required placeholder="u1042"></label>
+        <label>Name<input name="name" required placeholder="Taylor Morgan"></label>
+        <label>Department<input name="department" required placeholder="IT Operations"></label>
+        <label>Manager<input name="manager" required placeholder="Jordan Patel"></label>
+        <label>Role
+          <select name="role" required>
+            {% for role in role_definitions %}
+              <option value="{{ role.role_id }}">{{ role.role_id }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button type="submit">Create User</button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Expire Break-Glass Grants</h2>
+        <p>Reconcile all temporary emergency grants whose expiry has passed.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('expire_access_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button type="submit">Expire Access</button>
+      </form>
+      <div class="policy-box">
+        <h3>Allowed Emergency Grants</h3>
+        <ul class="compact-list">
+          {% for option in break_glass_options %}
+            <li>{{ access_label(option) }}</li>
+          {% endfor %}
+        </ul>
+        <p>Maximum duration: {{ break_glass_max_hours }} hours</p>
+      </div>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel panel-wide">
+      <div class="panel-heading">
+        <h2>Users</h2>
+        <p>Open a user to run mover, leaver, and break-glass actions.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>User ID</th>
+              <th>Name</th>
+              <th>Department</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for user in users %}
+              <tr>
+                <td>{{ user.user_id }}</td>
+                <td>{{ user.name }}</td>
+                <td>{{ user.department }}</td>
+                <td>{{ user.role }}</td>
+                <td><span class="status status-{{ user.status }}">{{ user.status }}</span></td>
+                <td><a class="text-link" href="{{ url_for('user_detail', user_id=user.user_id) }}">View</a></td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="6">No users yet. Create one with the form above or import sample users from the CLI.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Recent Audit Events</h2>
+        <p>Latest append-only lifecycle and access changes.</p>
+      </div>
+      <ul class="event-list">
+        {% for event in audit_events %}
+          <li>
+            <strong>{{ event.event_type }}</strong>
+            <span>{{ event.subject_id }}</span>
+            <time>{{ event.occurred_at }}</time>
+          </li>
+        {% else %}
+          <li>No audit events recorded yet.</li>
+        {% endfor %}
+      </ul>
+      <a class="text-link" href="{{ url_for('audit_log') }}">Open full audit log</a>
+    </article>
+  </section>
+{% endblock %}
