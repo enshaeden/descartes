@@ -40,6 +40,15 @@ def create_app(
     service = build_service(config_dir=resolved_config_dir, database_path=resolved_database_path)
     app.extensions["identity_lifecycle_service"] = service
     logger = logging.getLogger("identity_lifecycle_lab.web")
+    navigation = [
+        {"label": "Overview", "endpoint": "overview", "endpoints": ("overview",)},
+        {"label": "Users", "endpoint": "users_page", "endpoints": ("users_page", "user_detail")},
+        {"label": "Groups", "endpoint": "groups_page", "endpoints": ("groups_page", "group_detail")},
+        {"label": "Permissions", "endpoint": "permissions_page", "endpoints": ("permissions_page",)},
+        {"label": "Compare", "endpoint": "compare_page", "endpoints": ("compare_page",)},
+        {"label": "Sync", "endpoint": "sync_page", "endpoints": ("sync_page",)},
+        {"label": "Audit", "endpoint": "audit_log", "endpoints": ("audit_log",)},
+    ]
 
     @app.context_processor
     def inject_template_helpers() -> dict[str, object]:
@@ -48,6 +57,9 @@ def create_app(
             "csrf_token": _csrf_token,
             "access_label": _format_access_label,
             "encoded_access_value": _encode_access_selection,
+            "page_url": _current_page_url,
+            "pagination_sizes": (10, 25, 50, 100),
+            "sidebar_navigation": navigation,
         }
 
     @app.before_request
@@ -64,29 +76,6 @@ def create_app(
     def close_store_connection(_exception: BaseException | None) -> None:
         """Release any request-scoped SQLite connection."""
         service.store.close_current_connection()
-
-    @app.get("/")
-    def dashboard():
-        """Render the main dashboard."""
-        users = service.list_users()
-        audit_events = service.show_audit(limit=12)
-        active_users = sum(1 for user in users if user["status"] == "active")
-        terminated_users = len(users) - active_users
-        return render_template(
-            "dashboard.html",
-            page_title="Identity Lifecycle Dashboard",
-            users=users,
-            role_definitions=service.list_roles(),
-            sync_status=service.list_sync_status(),
-            break_glass_options=service.list_break_glass_options(),
-            break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
-            audit_events=audit_events,
-            metrics={
-                "total_users": len(users),
-                "active_users": active_users,
-                "terminated_users": terminated_users,
-            },
-        )
 
     @app.get("/healthz")
     def healthz():
@@ -119,6 +108,61 @@ def create_app(
             400,
         )
 
+    @app.get("/")
+    def overview():
+        """Render the operator overview page."""
+        users = service.list_users()
+        sync_status = service.list_sync_status()
+        active_users = sum(1 for user in users if user["status"] == "active")
+        terminated_users = len(users) - active_users
+        queued_actions = sum(
+            int(item["action_count"])
+            for item in sync_status["provider_action_backlog"]
+            if item["status"] in {"pending", "processing", "retry_scheduled"}
+        )
+        return render_template(
+            "overview.html",
+            page_title="Overview",
+            page_subtitle="High-signal status for operator workflows.",
+            metrics={
+                "total_users": len(users),
+                "active_users": active_users,
+                "terminated_users": terminated_users,
+                "open_drift_count": sync_status["open_drift_count"],
+                "queued_provider_actions": queued_actions,
+            },
+            sync_status=sync_status,
+            audit_events=service.show_audit(limit=8),
+        )
+
+    @app.get("/dashboard")
+    def dashboard_redirect():
+        """Preserve the legacy dashboard URL."""
+        return redirect(url_for("overview"))
+
+    @app.get("/users")
+    def users_page():
+        """Render the user lookup and create page."""
+        results = service.search_users(
+            user_id=request.args.get("user_id"),
+            name=request.args.get("name"),
+            email=request.args.get("email"),
+            role=request.args.get("role"),
+            status=request.args.get("status"),
+            department=request.args.get("department"),
+            manager=request.args.get("manager"),
+            linked_provider=request.args.get("linked_provider"),
+            page=request.args.get("page", default=1, type=int),
+            per_page=request.args.get("per_page", default=25, type=int),
+        )
+        return render_template(
+            "users.html",
+            page_title="Users",
+            page_subtitle="Lookup, investigate, and create canonical user records.",
+            results=results,
+            role_definitions=service.list_roles(),
+        )
+
     @app.get("/users/<user_id>")
     def user_detail(user_id: str):
         """Render a detail page for a single user."""
@@ -126,10 +170,117 @@ def create_app(
         return render_template(
             "user_detail.html",
             page_title=f"User {user_id}",
+            page_subtitle="Profile, access, linked identities, provider state, and lifecycle controls.",
             state=state,
             role_definitions=service.list_roles(),
             break_glass_options=service.list_break_glass_options(),
             break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
+        )
+
+    @app.get("/groups")
+    def groups_page():
+        """Render the group lookup and create page."""
+        edit_org_unit = request.args.get("edit_org_unit")
+        org_unit_state = None
+        if edit_org_unit:
+            try:
+                org_unit_state = service.get_org_unit_state(edit_org_unit)
+            except IdentityLifecycleError as exc:
+                flash(str(exc), "error")
+        results = service.list_groups(
+            group_id=request.args.get("group_id"),
+            name=request.args.get("name"),
+            provider=request.args.get("provider"),
+            source=request.args.get("source"),
+            org_unit=request.args.get("org_unit"),
+            page=request.args.get("page", default=1, type=int),
+            per_page=request.args.get("per_page", default=25, type=int),
+        )
+        return render_template(
+            "groups.html",
+            page_title="Groups",
+            page_subtitle="Operate canonical groups and inspect provider-mapped groups.",
+            results=results,
+            org_units=service.list_org_units(),
+            org_unit_state=org_unit_state,
+        )
+
+    @app.get("/groups/<group_id>")
+    def group_detail(group_id: str):
+        """Render a detail page for a canonical group."""
+        state = service.get_group_state(group_id)
+        return render_template(
+            "group_detail.html",
+            page_title=f"Group {group_id}",
+            page_subtitle="Metadata, direct members, nested groups, mappings, projection, and drift.",
+            state=state,
+            org_units=service.list_org_units(),
+            users=service.search_users()["users"],
+            groups=[group for group in service.list_groups()["groups"] if group["group_id"] != group_id],
+        )
+
+    @app.get("/permissions")
+    def permissions_page():
+        """Render the permission search and edit page."""
+        results = service.search_permissions(
+            view=request.args.get("view", "effective_access"),
+            principal=request.args.get("principal"),
+            app=request.args.get("app"),
+            resource_type=request.args.get("resource_type"),
+            resource_id=request.args.get("resource_id"),
+            permission=request.args.get("permission"),
+            source=request.args.get("source"),
+            page=request.args.get("page", default=1, type=int),
+            per_page=request.args.get("per_page", default=25, type=int),
+        )
+        return render_template(
+            "permissions.html",
+            page_title="Permissions",
+            page_subtitle="Search effective and source-specific access, manage durable manual grants, and keep break-glass separate.",
+            results=results,
+            users=service.list_users(),
+            applications=service.list_applications(),
+            break_glass_options=service.list_break_glass_options(),
+            break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
+        )
+
+    @app.get("/compare")
+    def compare_page():
+        """Render entity and access comparisons."""
+        mode = request.args.get("mode")
+        comparison = None
+        if mode:
+            try:
+                comparison = service.compare_entities(
+                    mode=mode,
+                    left_id=request.args.get("left_id"),
+                    right_id=request.args.get("right_id"),
+                    provider=request.args.get("provider"),
+                )
+            except IdentityLifecycleError as exc:
+                flash(str(exc), "error")
+        return render_template(
+            "compare.html",
+            page_title="Compare",
+            page_subtitle="Diff users, role baselines, provider-linked state, groups, and projected access.",
+            comparison=comparison,
+            mode=mode or "",
+            users=service.list_users(),
+            groups=service.list_groups()["groups"],
+            roles=service.list_roles(),
+            providers=sorted(provider.value for provider in service.connectors),
+        )
+
+    @app.get("/sync")
+    def sync_page():
+        """Render provider health, sync state, backlog, and drift."""
+        sync_status = service.list_sync_status()
+        return render_template(
+            "sync.html",
+            page_title="Sync",
+            page_subtitle="Run provider reconciliation and inspect connector health, drift, and queued actions.",
+            sync_status=sync_status,
+            providers=sorted(provider.value for provider in service.connectors),
         )
 
     @app.get("/audit")
@@ -138,9 +289,20 @@ def create_app(
         limit = max(1, min(request.args.get("limit", default=50, type=int), 200))
         return render_template(
             "audit.html",
-            page_title="Audit Log",
-            audit_events=service.show_audit(limit=limit),
+            page_title="Audit",
+            page_subtitle="Search append-only evidence and verify hash-chain integrity.",
+            audit_events=service.show_audit(
+                limit=limit,
+                event_type=request.args.get("event_type") or None,
+                actor=request.args.get("actor") or None,
+                subject_id=request.args.get("subject_id") or None,
+            ),
             limit=limit,
+            filters={
+                "event_type": request.args.get("event_type", ""),
+                "actor": request.args.get("actor", ""),
+                "subject_id": request.args.get("subject_id", ""),
+            },
             audit_status=service.verify_audit(),
         )
 
@@ -162,16 +324,41 @@ def create_app(
                 logger=logger,
                 action="create_user_failed",
                 message=str(exc),
-                redirect_target=url_for("dashboard"),
+                redirect_target=url_for("users_page"),
             )
 
         flash(f"Created user {state['user']['user_id']} with baseline access.", "success")
         log_structured(logger, "web_user_created", user_id=state["user"]["user_id"])
         return redirect(url_for("user_detail", user_id=state["user"]["user_id"]))
 
+    @app.post("/users/<user_id>/edit")
+    def update_user_route(user_id: str):
+        """Update canonical user profile fields from the operator console."""
+        try:
+            service.update_user_profile(
+                user_id=user_id,
+                name=request.form.get("name", ""),
+                email=request.form.get("email") or None,
+                department=request.form.get("department", ""),
+                manager=request.form.get("manager", ""),
+                role=request.form.get("role", ""),
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="update_user_failed",
+                message=str(exc),
+                redirect_target=url_for("user_detail", user_id=user_id),
+            )
+
+        flash(f"Updated profile for {user_id}.", "success")
+        log_structured(logger, "web_user_updated", user_id=user_id)
+        return redirect(url_for("user_detail", user_id=user_id))
+
     @app.post("/users/<user_id>/role")
     def change_role_route(user_id: str):
-        """Change a user's role."""
+        """Preserve the legacy dedicated role change flow."""
         try:
             state = service.change_role(
                 user_id=user_id,
@@ -236,6 +423,10 @@ def create_app(
     def grant_break_glass_route():
         """Grant break-glass access."""
         user_id = request.form.get("user_id", "")
+        redirect_target = _safe_redirect_target(
+            request.form.get("return_to"),
+            url_for("user_detail", user_id=user_id) if user_id else url_for("permissions_page"),
+        )
         try:
             selection = _parse_access_selection(request.form.get("grant_selection", ""))
             service.grant_break_glass(
@@ -254,16 +445,17 @@ def create_app(
                 logger=logger,
                 action="break_glass_failed",
                 message=str(exc),
-                redirect_target=url_for("user_detail", user_id=user_id) if user_id else url_for("dashboard"),
+                redirect_target=redirect_target,
             )
 
         flash(f"Granted temporary emergency access to {user_id}.", "success")
         log_structured(logger, "web_break_glass_granted", user_id=user_id)
-        return redirect(url_for("user_detail", user_id=user_id))
+        return redirect(redirect_target)
 
     @app.post("/expire-access")
     def expire_access_route():
         """Process expired break-glass grants."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
         try:
             result = service.expire_access(actor=request.form.get("actor", "web.ui"))
         except IdentityLifecycleError as exc:
@@ -271,16 +463,197 @@ def create_app(
                 logger=logger,
                 action="expire_access_failed",
                 message=str(exc),
-                redirect_target=url_for("dashboard"),
+                redirect_target=redirect_target,
             )
 
         flash(f"Expired {result['expired_count']} break-glass grants.", "success")
         log_structured(logger, "web_expire_access", expired_count=result["expired_count"])
-        return redirect(url_for("dashboard"))
+        return redirect(redirect_target)
+
+    @app.post("/groups")
+    def create_group_route():
+        """Create a canonical group."""
+        try:
+            state = service.create_group(
+                group_id=request.form.get("group_id", ""),
+                name=request.form.get("name", ""),
+                description=request.form.get("description") or None,
+                org_unit_id=request.form.get("org_unit_id") or None,
+                source=request.form.get("source") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="create_group_failed",
+                message=str(exc),
+                redirect_target=url_for("groups_page"),
+            )
+
+        flash(f"Created group {state['group']['group_id']}.", "success")
+        return redirect(url_for("group_detail", group_id=state["group"]["group_id"]))
+
+    @app.post("/groups/<group_id>/edit")
+    def update_group_route(group_id: str):
+        """Update canonical group metadata."""
+        try:
+            service.update_group(
+                group_id=group_id,
+                name=request.form.get("name", ""),
+                description=request.form.get("description") or None,
+                org_unit_id=request.form.get("org_unit_id") or None,
+                source=request.form.get("source") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="update_group_failed",
+                message=str(exc),
+                redirect_target=url_for("group_detail", group_id=group_id),
+            )
+
+        flash(f"Updated group {group_id}.", "success")
+        return redirect(url_for("group_detail", group_id=group_id))
+
+    @app.post("/groups/<group_id>/members")
+    def add_group_member_route(group_id: str):
+        """Add a direct member to a group."""
+        try:
+            service.add_group_member(
+                group_id=group_id,
+                member_id=request.form.get("member_id", ""),
+                member_type=request.form.get("member_type", ""),
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except (IdentityLifecycleError, ValueError) as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="add_group_member_failed",
+                message=str(exc),
+                redirect_target=url_for("group_detail", group_id=group_id),
+            )
+
+        flash(f"Added member to group {group_id}.", "success")
+        return redirect(url_for("group_detail", group_id=group_id))
+
+    @app.post("/groups/<group_id>/members/remove")
+    def remove_group_member_route(group_id: str):
+        """Remove a manual direct member from a group."""
+        try:
+            service.remove_group_member(
+                group_id=group_id,
+                member_id=request.form.get("member_id", ""),
+                member_type=request.form.get("member_type", ""),
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except (IdentityLifecycleError, ValueError) as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="remove_group_member_failed",
+                message=str(exc),
+                redirect_target=url_for("group_detail", group_id=group_id),
+            )
+
+        flash(f"Removed manual member from group {group_id}.", "success")
+        return redirect(url_for("group_detail", group_id=group_id))
+
+    @app.post("/org-units")
+    def create_org_unit_route():
+        """Create a canonical org unit."""
+        try:
+            state = service.create_org_unit(
+                name=request.form.get("name", ""),
+                parent_org_unit_id=request.form.get("parent_org_unit_id") or None,
+                source=request.form.get("source") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="create_org_unit_failed",
+                message=str(exc),
+                redirect_target=url_for("groups_page"),
+            )
+
+        flash(f"Created org unit {state['org_unit']['org_unit_id']}.", "success")
+        return redirect(url_for("groups_page", edit_org_unit=state["org_unit"]["org_unit_id"]))
+
+    @app.post("/org-units/<org_unit_id>/edit")
+    def update_org_unit_route(org_unit_id: str):
+        """Update a canonical org unit."""
+        try:
+            service.update_org_unit(
+                org_unit_id=org_unit_id,
+                name=request.form.get("name", ""),
+                parent_org_unit_id=request.form.get("parent_org_unit_id") or None,
+                source=request.form.get("source") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="update_org_unit_failed",
+                message=str(exc),
+                redirect_target=url_for("groups_page", edit_org_unit=org_unit_id),
+            )
+
+        flash(f"Updated org unit {org_unit_id}.", "success")
+        return redirect(url_for("groups_page", edit_org_unit=org_unit_id))
+
+    @app.post("/permissions/manual-grants")
+    def add_manual_permission_grant_route():
+        """Add a durable manual permission grant."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("permissions_page"))
+        try:
+            service.add_manual_permission_grant(
+                user_id=request.form.get("user_id", ""),
+                app_id=request.form.get("app_id", ""),
+                permission=request.form.get("permission") or None,
+                resource_type=request.form.get("resource_type") or None,
+                resource_id=request.form.get("resource_id") or None,
+                reason=request.form.get("reason") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="add_manual_permission_grant_failed",
+                message=str(exc),
+                redirect_target=redirect_target,
+            )
+
+        flash("Added manual permission grant.", "success")
+        return redirect(redirect_target)
+
+    @app.post("/permissions/manual-grants/remove")
+    def remove_manual_permission_grant_route():
+        """Remove a durable manual permission grant."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("permissions_page"))
+        try:
+            service.remove_manual_permission_grant(
+                user_id=request.form.get("user_id", ""),
+                app_id=request.form.get("app_id", ""),
+                permission=request.form.get("permission") or None,
+                resource_type=request.form.get("resource_type") or None,
+                resource_id=request.form.get("resource_id") or None,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="remove_manual_permission_grant_failed",
+                message=str(exc),
+                redirect_target=redirect_target,
+            )
+
+        flash("Removed manual permission grant.", "success")
+        return redirect(redirect_target)
 
     @app.post("/sync/provider")
     def sync_provider_route():
-        """Run provider sync from the dashboard."""
+        """Run provider sync from the sync page."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
         provider = request.form.get("provider", "")
         direction = request.form.get("direction", "both")
         try:
@@ -294,16 +667,17 @@ def create_app(
                 logger=logger,
                 action="sync_provider_failed",
                 message=str(exc),
-                redirect_target=url_for("dashboard"),
+                redirect_target=redirect_target,
             )
 
         flash(f"Ran {direction} sync for {provider}.", "success")
         log_structured(logger, "web_sync_provider", provider=provider, direction=direction)
-        return redirect(url_for("dashboard"))
+        return redirect(redirect_target)
 
     @app.post("/sync/all")
     def sync_all_route():
         """Run sync for all providers."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
         try:
             service.sync_all_providers(actor=request.form.get("actor", "web.ui"))
         except IdentityLifecycleError as exc:
@@ -311,12 +685,12 @@ def create_app(
                 logger=logger,
                 action="sync_all_failed",
                 message=str(exc),
-                redirect_target=url_for("dashboard"),
+                redirect_target=redirect_target,
             )
 
         flash("Ran sync for all providers.", "success")
         log_structured(logger, "web_sync_all_providers")
-        return redirect(url_for("dashboard"))
+        return redirect(redirect_target)
 
     return app
 
@@ -346,6 +720,25 @@ def _handle_domain_error(*, logger: logging.Logger, action: str, message: str, r
     flash(message, "error")
     log_structured(logger, action, error=message)
     return redirect(redirect_target)
+
+
+def _safe_redirect_target(value: str | None, default: str) -> str:
+    """Allow only local in-app redirect targets supplied by forms."""
+    if isinstance(value, str) and value.startswith("/") and not value.startswith("//"):
+        return value
+    return default
+
+
+def _current_page_url(endpoint: str | None = None, **updates: object) -> str:
+    """Return the current page URL with merged query-string updates."""
+    target_endpoint = endpoint or request.endpoint
+    query_args = request.args.to_dict(flat=True)
+    for key, value in updates.items():
+        if value in {None, ""}:
+            query_args.pop(key, None)
+        else:
+            query_args[key] = value
+    return url_for(target_endpoint, **(request.view_args or {}), **query_args)
 
 
 def _csrf_token() -> str:

@@ -287,9 +287,17 @@ Outbound sync behavior:
 
 The repo still uses scoped permissions as the base grant model. Effective access is now the union of:
 
-- direct scoped grants stored in `provisioned_access`
-- role-derived grants from `config/roles.yaml`
+- durable manual scoped grants stored in `provisioned_access` with source `manual`
+- role-derived grants from `config/roles.yaml` with source `role`
 - relationship-derived grants evaluated from canonical tuples and group memberships
+- time-bound emergency grants with source `break_glass`
+
+Operational distinction:
+
+- `manual`: durable operator-managed assignments created from the Web UI permissions page
+- `role`: baseline grants reconciled from the user's canonical role
+- `relationship`: computed access emitted from canonical tuples and group memberships
+- `break_glass`: temporary emergency elevation with expiry and explicit request context
 
 Relationship-derived access is emitted using the same scoped grant shape through the internal `control_plane` application. This keeps authorization provider-agnostic while allowing policies such as:
 
@@ -310,7 +318,7 @@ The current repo models provider projection through group membership because it 
 
 ## Web client
 
-The project includes a lightweight server-rendered Web client on top of the same lifecycle service used by the CLI.
+The project includes a server-rendered Flask + Jinja operator console on top of the same lifecycle service used by the CLI. The UI stays thin: routes parse forms and filters, then delegate lifecycle, IAM, sync, compare, and audit behavior to the application service.
 
 If your environment is already set up and you only need to relaunch the Web client:
 
@@ -326,23 +334,33 @@ python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db -
 
 Then open `http://127.0.0.1:8000`.
 
-The UI supports:
+Navigation and page purpose:
 
-- creating users from a form
-- browsing all users and viewing a detailed user page
-- changing a role and reconciling access
-- reactivating a terminated user
-- granting break-glass access with policy-enforced expiry
-- terminating a user and revoking access
-- running provider sync
-- reviewing linked provider identities, field authority, relationships, projection bindings, provider action backlog, and drift
-- reviewing recent audit events and audit-chain verification
+- `Overview`: counts, provider health, drift summary, queued action summary, and recent audit
+- `Users`: searchable and paginated user table, create flow, and user detail pages for profile edits, lifecycle, access, groups, relationships, linked identities, provider state, and drift
+- `Groups`: searchable and paginated group table, canonical group creation, org unit registry and edit workflows, group detail pages, and direct membership or nested group edits for manual groups
+- `Permissions`: searchable and paginated effective access and source-specific permission views, durable manual scoped grants, break-glass workflow, and resource catalog visibility
+- `Compare`: side-by-side diffs for user vs user, user vs role baseline, user vs provider-linked state, group vs group, and effective access vs desired provider projection
+- `Sync`: connector health, sync state, provider action backlog, detailed provider actions, drift records, and provider sync controls
+- `Audit`: append-only audit verification plus event type, actor, and subject filters
 
-Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes GitHub repository, Jira project, and Okta application labels for break-glass selections, while the underlying service and domain logic remain app-agnostic.
+Operator console behavior:
+
+- users can be edited from the UI for `name`, `email`, `department`, `manager`, and `role`
+- lifecycle actions stay explicit: terminate and reactivate remain separate audited actions
+- org units can be created and edited from the Groups console when they are canonical/manual rather than provider-managed
+- groups can be created and updated when they are canonical/manual rather than provider-managed
+- direct group membership and nested group membership can be added or removed for canonical groups
+- permission scope edits use durable source `manual`; break-glass remains a separate temporary path and is not reused for permanent grants
+- compare views expose mismatched attributes, permission differences, membership differences, relationship differences, and drift context where relevant
+- high-volume lookup pages keep filter state while operators page through results and adjust row counts
+
+Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI still uses friendly labels for GitHub repositories, Jira projects, and Okta applications, while the underlying service and domain logic remain app-agnostic.
 
 Implementation notes:
 
 - the web layer is intentionally thin and delegates all lifecycle behavior to the application service
+- group, permission, compare, and audit filtering logic is implemented in service/store methods rather than Flask routes
 - provider connectors are fake/local by design; no live Okta or Entra credentials are required
 
 ## Limitations

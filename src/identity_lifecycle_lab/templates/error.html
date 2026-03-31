@@ -3,9 +3,9 @@
 {% block content %}
   <section class="panel">
     <div class="panel-heading">
-      <h2>{{ error_title }}</h2>
+      <h3>{{ error_title }}</h3>
       <p>{{ error_message }}</p>
     </div>
-    <a class="text-link" href="{{ url_for('dashboard') }}">Return to dashboard</a>
+    <a class="text-link" href="{{ url_for('overview') }}">Return to overview</a>
   </section>
 {% endblock %}

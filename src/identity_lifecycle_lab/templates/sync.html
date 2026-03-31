@@ -1,0 +1,243 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <section class="page-grid two-column">
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Run Provider Sync</h3>
+        <p>Run targeted inbound/outbound sync or reconcile every provider.</p>
+      </div>
+      <form class="form-grid columns-2" method="post" action="{{ url_for('sync_provider_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+        <label>Provider
+          <select name="provider" required>
+            {% for provider in providers %}
+              <option value="{{ provider }}">{{ provider }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Direction
+          <select name="direction" required>
+            <option value="both">both</option>
+            <option value="inbound">inbound</option>
+            <option value="outbound">outbound</option>
+          </select>
+        </label>
+        <label>Actor
+          <input name="actor" value="web.ui">
+        </label>
+        <div class="button-row">
+          <button type="submit">Run Provider Sync</button>
+        </div>
+      </form>
+
+      <form class="form-grid" method="post" action="{{ url_for('sync_all_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+        <input type="hidden" name="actor" value="web.ui">
+        <div class="button-row">
+          <button type="submit">Run All Providers</button>
+        </div>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Expire Break-Glass Grants</h3>
+        <p>Emergency access remains separate from durable grants and should be reconciled explicitly.</p>
+      </div>
+      <form class="form-grid" method="post" action="{{ url_for('expire_access_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+        <label>Actor
+          <input name="actor" value="web.ui">
+        </label>
+        <div class="button-row">
+          <button type="submit">Expire Break-Glass</button>
+        </div>
+      </form>
+    </article>
+  </section>
+
+  <section class="panel">
+    <div class="panel-heading">
+      <h3>Connector Health</h3>
+      <p>Provider reachability and observed mock tenant size.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Status</th>
+            <th>Users</th>
+            <th>Groups</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for connector in sync_status.connector_health %}
+            <tr>
+              <td>{{ connector.provider }}</td>
+              <td><span class="status-pill status-{{ connector.status }}">{{ connector.status }}</span></td>
+              <td>{{ connector.user_count }}</td>
+              <td>{{ connector.group_count }}</td>
+            </tr>
+          {% else %}
+            <tr>
+              <td colspan="4"><div class="empty-state">No providers configured.</div></td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="page-grid two-column">
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Sync State</h3>
+        <p>Last recorded status per provider and direction.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Direction</th>
+              <th>Status</th>
+              <th>Last Success</th>
+              <th>Last Error</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for state in sync_status.sync_states %}
+              <tr>
+                <td>{{ state.provider }}</td>
+                <td>{{ state.direction }}</td>
+                <td><span class="status-pill status-{{ state.status }}">{{ state.status }}</span></td>
+                <td>{{ state.last_success_at or "n/a" }}</td>
+                <td>{{ state.last_error or "n/a" }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="5"><div class="empty-state">No sync state recorded yet.</div></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Provider Action Backlog</h3>
+        <p>Queued and completed outbox work by provider and status.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Status</th>
+              <th>Action Count</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in sync_status.provider_action_backlog %}
+              <tr>
+                <td>{{ item.provider }}</td>
+                <td><span class="status-pill status-{{ item.status }}">{{ item.status }}</span></td>
+                <td>{{ item.action_count }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="3"><div class="empty-state">No provider actions recorded.</div></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+
+  <section class="page-grid two-column">
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Detailed Provider Actions</h3>
+        <p>Recent durable outbox records for troubleshooting sync behavior.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Provider</th>
+              <th>Action</th>
+              <th>Subject</th>
+              <th>Status</th>
+              <th>Attempts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for action in sync_status.provider_actions %}
+              <tr>
+                <td>{{ action.action_id }}</td>
+                <td>{{ action.provider }}</td>
+                <td>{{ action.action_type }}</td>
+                <td>{{ action.subject_id }}</td>
+                <td><span class="status-pill status-{{ action.status }}">{{ action.status }}</span></td>
+                <td>{{ action.attempt_count }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="6"><div class="empty-state">No provider actions recorded.</div></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Drift Records</h3>
+        <p>Drill into provider mismatches and use the subject links when they point to canonical records.</p>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Provider</th>
+              <th>Entity</th>
+              <th>Kind</th>
+              <th>Status</th>
+              <th>Detected</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for drift in sync_status.drift_records %}
+              <tr>
+                <td>{{ drift.provider }}</td>
+                <td>
+                  {% if drift.entity_type == "user" %}
+                    <a class="text-link" href="{{ url_for('user_detail', user_id=drift.entity_id) }}">{{ drift.entity_id }}</a>
+                  {% else %}
+                    {{ drift.entity_id }}
+                  {% endif %}
+                </td>
+                <td>{{ drift.drift_kind }}</td>
+                <td><span class="status-pill status-{{ drift.status }}">{{ drift.status }}</span></td>
+                <td>{{ drift.detected_at }}</td>
+              </tr>
+            {% else %}
+              <tr>
+                <td colspan="5"><div class="empty-state">No drift records recorded.</div></td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+  </section>
+{% endblock %}

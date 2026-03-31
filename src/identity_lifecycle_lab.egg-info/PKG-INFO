@@ -11,9 +11,11 @@ Requires-Dist: pytest<9.0,>=8.0; extra == "dev"
 
 # identity-lifecycle-lab
 
-`identity-lifecycle-lab` is a portfolio project that simulates an identity and access management lifecycle using production-style patterns instead of ad hoc scripts. It demonstrates joiner, mover, leaver, RBAC reconciliation, emergency break-glass access, immutable audit logging, and local persistence with SQLite.
+`identity-lifecycle-lab` is a portfolio project that simulates an identity and access management lifecycle using production-style patterns instead of ad hoc scripts. It now extends the original scoped-permission lifecycle lab into a small canonical IAM control plane with joiner, mover, leaver, rehire, RBAC + ReBAC evaluation, bi-directional Okta and Microsoft Entra ID sync, provider projection, immutable audit logging, and local persistence with SQLite.
 
 The implementation is intentionally vendor-neutral. It uses general IAM concepts that are common across Okta, Entra ID, Google Workspace, GitHub, Jira, and PagerDuty style environments without copying any employer-specific workflows or data.
+
+The current version still uses the generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, Jira project access is the second, and Okta application access is the third. The new IAM features build on that foundation instead of replacing it with flat entitlements.
 
 ## Why this project exists
 
@@ -21,17 +23,21 @@ IT and Systems Engineers are often expected to automate lifecycle tasks that tou
 
 - clean architecture boundaries between domain, application, and infrastructure
 - YAML-driven RBAC policy
+- YAML-driven field authority, provider projection, and relationship policy
 - SQLite-backed state storage
+- durable outbound provider action queue with retry state
 - append-only audit events with trigger-based immutability and hash chaining
-- a simple CLI to demo real lifecycle flows
-- automated tests covering baseline access, reconciliation, deprovisioning, break-glass expiry, and audit behavior
+- a local web client for interactive lifecycle flows, plus CLI commands for scripted demos
+- automated tests covering baseline access, provider linking, sync, projection, ReBAC, migration, deprovisioning, break-glass expiry, and audit behavior
 
 ## Architecture
 
 ```text
-CLI / Web UI
+Web client / CLI
   -> application service
     -> domain policy model
+    -> canonical identity + relationship model
+    -> provider connectors + projection engine
     -> SQLite identity store
     -> mock SaaS provisioner
     -> immutable audit log
@@ -40,9 +46,9 @@ CLI / Web UI
 Key runtime components:
 
 - `src/identity_lifecycle_lab/domain/`: immutable domain types and RBAC catalog logic
-- `src/identity_lifecycle_lab/application/`: lifecycle orchestration and reconciliation rules
-- `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, and mock provisioning target
-- `config/`: application catalog, role baselines, and break-glass policy
+- `src/identity_lifecycle_lab/application/`: lifecycle orchestration, sync, and relationship-aware authorization
+- `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, mock provisioning target, and provider connectors
+- `config/`: application catalog, role baselines, break-glass policy, and IAM control-plane config
 - `data/`: sample users for demo import
 - `architecture/decisions.md`: design decisions, tradeoffs, rollback approach, and limitations
 
@@ -54,6 +60,7 @@ identity-lifecycle-lab/
 │   └── decisions.md
 ├── config/
 │   ├── apps.yaml
+│   ├── iam.yaml
 │   ├── policies.yaml
 │   └── roles.yaml
 ├── data/
@@ -78,7 +85,7 @@ identity-lifecycle-lab/
 
 ## Quick start
 
-Create a virtual environment, install the package, and initialize a fresh database:
+Create a virtual environment, install the package, initialize a fresh database, and launch the local Web client:
 
 ```bash
 cd identity-lifecycle-lab
@@ -86,17 +93,36 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 python -m identity_lifecycle_lab init-db
+identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
+
+Then open `http://127.0.0.1:8000`.
 
 The default database path is `state/identity-lifecycle-lab.db`. Override it with `--db-path` when needed.
 
-## Demo flows
+If you prefer the module entry point instead of the installed script:
+
+```bash
+python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
+```
+
+## CLI demo flows
+
+If you want scripted examples after the Web client is running, use the CLI commands below.
 
 Import sample users and inspect their baseline access:
 
 ```bash
 python -m identity_lifecycle_lab import-users --file data/sample_users.json
 python -m identity_lifecycle_lab show-user --user-id u1001
+```
+
+Run provider sync to ingest or project canonical state:
+
+```bash
+python -m identity_lifecycle_lab sync-provider --provider okta --direction inbound
+python -m identity_lifecycle_lab sync-provider --provider entra --direction outbound
+python -m identity_lifecycle_lab show-sync-status
 ```
 
 Run a mover event:
@@ -111,8 +137,10 @@ Grant temporary break-glass access:
 ```bash
 python -m identity_lifecycle_lab grant-break-glass \
   --user-id u1002 \
-  --app okta \
-  --entitlement super_admin \
+  --app github \
+  --resource-type repository \
+  --resource-id acme/platform-api \
+  --permission manage \
   --hours 2 \
   --requested-by incident.commander \
   --reason "P1 identity outage"
@@ -134,6 +162,15 @@ python -m identity_lifecycle_lab terminate-user \
 python -m identity_lifecycle_lab show-user --user-id u1003
 ```
 
+Reactivate a previously terminated user:
+
+```bash
+python -m identity_lifecycle_lab reactivate-user \
+  --user-id u1003 \
+  --actor hr.workflow \
+  --reason "rehire approved"
+```
+
 Inspect and verify the audit log:
 
 ```bash
@@ -148,37 +185,154 @@ python -m identity_lifecycle_lab verify-audit
 - `import-users`: import a JSON array of users and apply baseline access
 - `change-role`: reconcile access when a user moves to a different role
 - `terminate-user`: revoke all access and mark the user terminated
-- `grant-break-glass`: grant time-bound emergency access
+- `reactivate-user`: restore a terminated user and reconcile baseline access
+- `grant-break-glass`: grant time-bound emergency access using `--permission` and optional scope fields; `--entitlement` remains as a legacy alias for flat permissions
 - `expire-access`: revoke expired break-glass grants
 - `show-user`: show identity record, active grants, and effective access
 - `list-users`: show all users and statuses
+- `sync-provider`: run inbound and/or outbound sync for Okta or Entra
+- `sync-all-providers`: run sync for every enabled provider
+- `show-sync-status`: show connector health, sync state, and drift summary
 - `show-audit`: return recent audit records
 - `verify-audit`: validate the audit hash chain
 
 ## Configuration model
 
-RBAC is driven from YAML rather than hardcoded logic.
+RBAC and the new IAM control-plane behavior are driven from YAML rather than hardcoded logic.
 
-- `config/apps.yaml` defines the supported mock SaaS applications and entitlement vocabulary
+- `config/apps.yaml` defines each application's permission model
 - `config/roles.yaml` maps each role to baseline access
 - `config/policies.yaml` defines break-glass guardrails such as max duration and allowed privileged grants
+- `config/iam.yaml` defines provider seeds, field authority, provider projection rules, inbound group mappings, and relationship-derived grant rules
 
-This separation keeps entitlement decisions externalized and easier to evolve.
+The repo previously modeled access as a flat `app + entitlement` pair. The current internal model is:
 
-## Web UI
+- `app`
+- `resource_type` and `resource_id` for scoped permissions
+- `permission`
+- `source`, timestamps, request context, and optional attributes on provisioned grants
 
-The project now includes a lightweight server-rendered GUI on top of the same lifecycle service used by the CLI.
+Current YAML uses a generic `permission` field for both flat and scoped entries. GitHub is now modeled as a scoped application:
 
-Start the web UI:
-
-```bash
-python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
+```yaml
+- app: github
+  resource_type: repository
+  resource_id: acme/platform-api
+  permission: write
 ```
 
-You can also use the installed script entry point:
+Jira now demonstrates a mixed model in a single app definition: global flat permissions can still exist alongside project-scoped permissions.
+
+```yaml
+- app: jira
+  permission: audit_reader
+
+- app: jira
+  resource_type: project
+  resource_id: PLATFORM
+  permission: administer
+```
+
+Okta now demonstrates a non-repository, non-project resource type using application-scoped access:
+
+```yaml
+- app: okta
+  resource_type: application
+  resource_id: workforce-identity
+  permission: manage
+```
+
+Applications can expose either:
+
+- `legacy_entitlements` for flat permissions such as `okta/app_admin`
+- `scoped_resources` for resource-aware permissions such as GitHub repositories, Jira projects, or Okta applications
+
+Compatibility decision:
+
+- legacy YAML keys such as `supported_entitlements`, `entitlement`, and `allowed_entitlements` are still accepted by the loader
+- legacy flat grants stored in SQLite are migrated to the new schema on startup
+- GitHub in this repo is intentionally migrated to the new scoped repository model rather than keeping `repo_reader`, `repo_writer`, and `repo_admin`
+
+Reconciliation behavior is exact-match on the full scoped key. For example, `manage` does not expand into synthetic `write` and `read` grants for the same resource.
+
+## Canonical IAM control plane
+
+The current implementation keeps the scoped-permission core intact and extends the domain around it with canonical IAM entities:
+
+- canonical users stored in `users`
+- external identity links for Okta and Entra
+- canonical groups and memberships
+- org units
+- canonical resources
+- relationship tuples for ReBAC
+- sync state, drift state, and provider projection bindings
+- provider action outbox for outbound connector retries
+
+Field authority is deterministic and per field. `config/iam.yaml` controls precedence and writeback targets, so different profile fields can come from different systems. The default example configuration uses:
+
+- display name from Okta first
+- department from Entra first
+- manager from Entra then Okta
+- lifecycle status from the control plane
+
+Inbound sync behavior:
+
+- fetch users, groups, and memberships from Okta or Entra
+- link provider identities to canonical users by existing link or email match
+- auto-create canonical users with the `external_identity_only` role when no match exists
+- apply field authority rules to merge provider profile data
+- store org-unit and manager relationships
+- record drift when provider state diverges from desired group membership or lifecycle status
+
+Outbound sync behavior:
+
+- project canonical lifecycle status outward to linked provider accounts
+- auto-create provider users when configured
+- project role-, permission-, and group-derived membership into provider groups
+- queue outbound provider actions durably before delivery
+- retry failed outbound actions on later sync runs with explicit retry state
+- persist projection bindings for audit and admin visibility
+- reconcile drift idempotently
+
+## RBAC + ReBAC
+
+The repo still uses scoped permissions as the base grant model. Effective access is now the union of:
+
+- direct scoped grants stored in `provisioned_access`
+- role-derived grants from `config/roles.yaml`
+- relationship-derived grants evaluated from canonical tuples and group memberships
+
+Relationship-derived access is emitted using the same scoped grant shape through the internal `control_plane` application. This keeps authorization provider-agnostic while allowing policies such as:
+
+- managers approve access for direct reports
+- delegated support teams administer resources in an org unit
+- owners manage specific resources without a global admin role
+- delegated admins manage only the groups or resources they administer
+
+## Provider projection
+
+Internal policy is not defined in Okta groups or Entra directory roles. Instead:
+
+1. the control plane computes canonical desired state
+2. projection rules translate that state into provider targets
+3. connectors reconcile those provider targets outward
+
+The current repo models provider projection through group membership because it is simple, auditable, and testable with fake clients. The design is intended to support richer provider-specific targets later without moving provider semantics into the core domain model.
+
+## Web client
+
+The project includes a lightweight server-rendered Web client on top of the same lifecycle service used by the CLI.
+
+If your environment is already set up and you only need to relaunch the Web client:
 
 ```bash
 identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
+```
+
+You can also use the module entry point:
+
+```bash
+python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
 
 Then open `http://127.0.0.1:8000`.
@@ -188,13 +342,27 @@ The UI supports:
 - creating users from a form
 - browsing all users and viewing a detailed user page
 - changing a role and reconciling access
+- reactivating a terminated user
 - granting break-glass access with policy-enforced expiry
 - terminating a user and revoking access
+- running provider sync
+- reviewing linked provider identities, field authority, relationships, projection bindings, provider action backlog, and drift
 - reviewing recent audit events and audit-chain verification
+
+Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes GitHub repository, Jira project, and Okta application labels for break-glass selections, while the underlying service and domain logic remain app-agnostic.
 
 Implementation notes:
 
 - the web layer is intentionally thin and delegates all lifecycle behavior to the application service
+- provider connectors are fake/local by design; no live Okta or Entra credentials are required
+
+## Limitations
+
+- Okta and Entra connectors use in-memory fake clients rather than live APIs
+- sync is polling-style only; webhook handling is not production complete
+- provider action retry is durable and auditable, but it is still processed inline during sync runs rather than by a separate worker
+- relationship policy is intentionally pragmatic and currently focused on common admin patterns
+- provider projection currently targets group membership only
 - forms use POST-redirect-GET to avoid accidental resubmission
 - CSRF protection is enabled for state-changing routes
 - SQLite connections are scoped per request thread, which keeps the Flask UI compatible with threaded request handling
@@ -205,10 +373,16 @@ Implementation notes:
 The SQLite database contains three operational concerns:
 
 - `users`: current lifecycle state for each identity
-- `provisioned_access`: currently active access in the mock SaaS estate
+- `provisioned_access`: currently active access in the mock SaaS estate, including `resource_type`, `resource_id`, `permission`, `source`, and `attributes_json`
 - `audit_events`: append-only audit evidence for identity and access changes
 
 Audit events are protected by SQLite triggers that reject updates and deletes. A hash chain provides tamper-evident verification for portfolio demos.
+
+Schema migration behavior:
+
+- older `provisioned_access.entitlement` rows are migrated to `permission`
+- migrated rows keep `resource_type` and `resource_id` null because the legacy data had no resource scope
+- no external provisioning API changes are introduced by this refactor
 
 ## Tradeoffs
 
@@ -219,8 +393,8 @@ Audit events are protected by SQLite triggers that reject updates and deletes. A
 
 ## Security considerations
 
-- Input validation rejects empty identifiers and unknown roles or entitlements
-- Break-glass grants are constrained by configured duration and allowed privileged entitlements
+- Input validation rejects empty identifiers and unknown roles, permissions, or resource shapes
+- Break-glass grants are constrained by configured duration and allowed privileged permissions
 - Audit logging records actors and reasons without requiring secret material
 - The CLI and web UI are intentionally local and unauthenticated; real deployment would need strong authentication, authorization, and secrets management
 - Web forms include CSRF protection, but the app still assumes a trusted local operator model and should not be exposed publicly as-is
@@ -243,12 +417,17 @@ pytest
 Coverage includes:
 
 - YAML-driven RBAC resolution
+- scoped permission parsing and validation
+- mixed flat-plus-scoped app definitions
+- multiple scoped resource types across different services
+- legacy flat-config compatibility
 - joiner baseline provisioning
 - mover reconciliation and deprovisioning
 - leaver full revocation
 - break-glass expiry behavior
+- SQLite schema migration for legacy grants
 - audit immutability and chain verification
-- web UI route and form behavior
+- web UI route and scoped break-glass form behavior for GitHub repositories, Jira projects, and Okta applications
 
 ## Future improvements
 

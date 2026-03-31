@@ -494,12 +494,15 @@ class IdentityLifecycleService:
 
     def list_sync_status(self) -> dict[str, object]:
         """Return connector health, sync state, and drift summaries."""
+        drift_records = [record.to_dict() for record in self.store.list_drift_records()]
         return {
             "connector_health": self.list_connector_health(),
             "sync_states": [state.to_dict() for state in self.store.list_sync_states()],
             "provider_action_backlog": self.store.provider_action_backlog_summary(),
+            "provider_actions": [action.to_dict() for action in self.store.list_provider_actions()],
+            "drift_records": drift_records,
             "open_drift_count": sum(
-                1 for record in self.store.list_drift_records() if record.status == DriftStatus.OPEN
+                1 for record in drift_records if record["status"] == DriftStatus.OPEN.value
             ),
         }
 
@@ -510,35 +513,60 @@ class IdentityLifecycleService:
             for _, connector in sorted(self.connectors.items(), key=lambda item: item[0].value)
         ]
 
+    def search_users(
+        self,
+        *,
+        user_id: str | None = None,
+        name: str | None = None,
+        email: str | None = None,
+        role: str | None = None,
+        status: str | None = None,
+        department: str | None = None,
+        manager: str | None = None,
+        linked_provider: str | None = None,
+        page: int | None = None,
+        per_page: int | None = None,
+    ) -> dict[str, object]:
+        """Return users filtered for operator lookup workflows."""
+        filters = {
+            "user_id": self._normalize_filter_value(user_id),
+            "name": self._normalize_filter_value(name),
+            "email": self._normalize_filter_value(email),
+            "role": self._normalize_filter_value(role),
+            "status": self._normalize_filter_value(status),
+            "department": self._normalize_filter_value(department),
+            "manager": self._normalize_filter_value(manager),
+            "linked_provider": self._normalize_filter_value(linked_provider),
+        }
+        linked_provider_map: dict[str, set[str]] = {}
+        for link in self.store.list_external_identity_links():
+            linked_provider_map.setdefault(link.user_id, set()).add(link.provider_id.value)
+
+        all_users = [self._enrich_user_summary(user, linked_provider_map) for user in self.store.list_users()]
+        matched = [
+            user
+            for user in all_users
+            if self._matches_user_filters(user=user, filters=filters)
+        ]
+        page_items, pagination = self._paginate_items(matched, page=page, per_page=per_page)
+        return {
+            "filters": filters,
+            "users": page_items,
+            "result_count": len(matched),
+            "page_count": len(page_items),
+            "total_count": len(all_users),
+            "pagination": pagination,
+        }
+
     def get_user_state(self, user_id: str) -> dict[str, object]:
         """Return the user, active grants, effective access, and canonical identity state."""
         user = self._require_user(user_id)
-        grants = sorted(self.provisioner.list_access(user.user_id), key=self._provisioned_access_sort_key)
-        relationship_derived = sorted(
-            self.authorization.relationship_derived_access(user.user_id),
-            key=lambda item: self._permission_sort_key(
-                PermissionGrant(
-                    app_id=str(item["app"]),
-                    resource_type=item["resource_type"],
-                    resource_id=item["resource_id"],
-                    permission=str(item["permission"]),
-                )
-            ),
-        )
-        effective = sorted(
-            {
-                grant.to_permission_grant() for grant in grants
-            }
-            | {
-                PermissionGrant(
-                    app_id=str(item["app"]),
-                    resource_type=item["resource_type"],
-                    resource_id=item["resource_id"],
-                    permission=str(item["permission"]),
-                )
-                for item in relationship_derived
-            },
-            key=self._permission_sort_key,
+        grants = self._active_grants_for_user(user.user_id)
+        relationship_derived = self._relationship_derived_for_user(user.user_id)
+        effective = self._effective_access_for_user(
+            user.user_id,
+            grants=grants,
+            relationship_derived=relationship_derived,
         )
         memberships = self.store.list_group_memberships(member_id=user.user_id)
         relationships = self.store.list_relationships(subject_id=user.user_id)
@@ -573,9 +601,862 @@ class IdentityLifecycleService:
             ],
         }
 
+    def update_user_profile(
+        self,
+        *,
+        user_id: str,
+        name: str,
+        email: str | None,
+        department: str,
+        manager: str,
+        role: str,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Update canonical user profile fields and reconcile side effects."""
+        timestamp = occurred_at or self._utcnow()
+        user = self._require_user(user_id)
+        normalized_name = self._normalize_required("name", name)
+        normalized_email = self._normalize_email(email)
+        normalized_department = self._normalize_required("department", department)
+        normalized_manager = self._normalize_required("manager", manager)
+        normalized_role = self._normalize_required("role", role)
+        self.catalog.validate_role(normalized_role)
+
+        updated_user = UserRecord(
+            user_id=user.user_id,
+            name=normalized_name,
+            email=normalized_email,
+            department=normalized_department,
+            role=normalized_role,
+            manager=normalized_manager,
+            status=user.status,
+            created_at=user.created_at,
+            updated_at=timestamp,
+            terminated_at=user.terminated_at,
+        )
+        changes = self._user_profile_changes(previous=user, updated=updated_user)
+        if not changes:
+            return self.get_user_state(user.user_id)
+
+        with self.store.transaction():
+            self.store.update_user(updated_user)
+            for field_name, change in changes.items():
+                if field_name not in self.iam_config.field_authority:
+                    continue
+                self.store.upsert_user_field_source(
+                    user_id=user.user_id,
+                    field_name=field_name,
+                    source=CONTROL_PLANE_SOURCE,
+                    source_value=change["new"],
+                    observed_at=timestamp,
+                    precedence_rank=self._control_plane_precedence_rank(field_name),
+                )
+            self.store.append_audit_event(
+                event_type="USER_PROFILE_UPDATED",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={"changes": changes},
+                occurred_at=timestamp,
+            )
+            if "role" in changes:
+                self.store.append_audit_event(
+                    event_type="USER_ROLE_CHANGED",
+                    actor=actor,
+                    subject_id=user.user_id,
+                    payload={
+                        "previous_role": user.role,
+                        "new_role": updated_user.role,
+                        "change_origin": "profile_update",
+                    },
+                    occurred_at=timestamp,
+                )
+                if user.status == UserStatus.ACTIVE:
+                    self._reconcile_role_access(
+                        user_id=user.user_id,
+                        target_role=updated_user.role,
+                        actor=actor,
+                        occurred_at=timestamp,
+                    )
+
+        if updated_user.status == UserStatus.ACTIVE:
+            self._reconcile_user_to_outbound_providers(
+                user_id=user.user_id,
+                actor=actor,
+                occurred_at=timestamp,
+                reason="profile_update",
+            )
+        log_structured(self.logger, "user_profile_updated", user_id=user.user_id, actor=actor)
+        return self.get_user_state(user.user_id)
+
     def list_users(self) -> list[dict[str, str | None]]:
         """Return all users in the system."""
         return [user.to_dict() for user in self.store.list_users()]
+
+    def list_applications(self) -> list[dict[str, object]]:
+        """Return configured applications and permission schema."""
+        applications: list[dict[str, object]] = []
+        for app in sorted(self.catalog.applications.values(), key=lambda item: item.app_id):
+            applications.append(
+                {
+                    "app_id": app.app_id,
+                    "display_name": app.display_name,
+                    "legacy_permissions": sorted(app.permission_model.legacy_entitlements),
+                    "scoped_resources": [
+                        {
+                            "resource_type": resource.resource_type,
+                            "permissions": sorted(resource.permissions),
+                            "resource_id_pattern": resource.resource_id_pattern,
+                            "resource_id_description": resource.resource_id_description,
+                        }
+                        for resource in sorted(
+                            app.permission_model.scoped_resources.values(),
+                            key=lambda item: item.resource_type,
+                        )
+                    ],
+                }
+            )
+        return applications
+
+    def list_org_units(self) -> list[dict[str, object]]:
+        """Return canonical org units for filters and edit forms."""
+        org_units = self.store.list_org_units()
+        org_unit_groups = self.store.list_groups()
+        child_map: dict[str, int] = {}
+        group_map: dict[str, int] = {}
+        for org_unit in org_units:
+            child_map.setdefault(org_unit.org_unit_id, 0)
+            group_map.setdefault(org_unit.org_unit_id, 0)
+        for org_unit in org_units:
+            if org_unit.parent_org_unit_id:
+                child_map[org_unit.parent_org_unit_id] = child_map.get(org_unit.parent_org_unit_id, 0) + 1
+        for group in org_unit_groups:
+            if group.org_unit_id:
+                group_map[group.org_unit_id] = group_map.get(group.org_unit_id, 0) + 1
+
+        payload = []
+        for org_unit in org_units:
+            item = org_unit.to_dict()
+            item["group_count"] = group_map.get(org_unit.org_unit_id, 0)
+            item["child_count"] = child_map.get(org_unit.org_unit_id, 0)
+            item["is_editable"] = self._org_unit_is_editable(org_unit)
+            payload.append(item)
+        return payload
+
+    def get_org_unit_state(self, org_unit_id: str) -> dict[str, object]:
+        """Return org unit details and related groups."""
+        org_unit = self._require_org_unit(org_unit_id)
+        related_groups = [
+            group.to_dict()
+            for group in self.store.list_groups()
+            if group.org_unit_id == org_unit.org_unit_id
+        ]
+        child_org_units = [
+            item.to_dict()
+            for item in self.store.list_org_units()
+            if item.parent_org_unit_id == org_unit.org_unit_id
+        ]
+        parent = self.store.get_org_unit(org_unit.parent_org_unit_id) if org_unit.parent_org_unit_id else None
+        return {
+            "org_unit": org_unit.to_dict(),
+            "is_editable": self._org_unit_is_editable(org_unit),
+            "parent_org_unit": parent.to_dict() if parent else None,
+            "child_org_units": child_org_units,
+            "groups": related_groups,
+        }
+
+    def create_org_unit(
+        self,
+        *,
+        name: str,
+        parent_org_unit_id: str | None,
+        source: str | None = None,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Create a canonical org unit managed by the control plane."""
+        timestamp = occurred_at or self._utcnow()
+        normalized_name = self._normalize_required("name", name)
+        normalized_parent = self._normalize_optional("parent_org_unit_id", parent_org_unit_id)
+        normalized_source = self._normalize_optional("source", source) or AccessSource.MANUAL.value
+        generated_org_unit_id = self._slugify(normalized_name)
+        if self.store.get_org_unit(generated_org_unit_id) is not None:
+            raise DomainValidationError(f"Org unit '{generated_org_unit_id}' already exists.")
+        existing_by_name = self.store.find_org_unit_by_name(normalized_name)
+        if existing_by_name is not None:
+            raise DomainValidationError(f"Org unit name '{normalized_name}' already exists.")
+        if normalized_parent is not None:
+            self._require_org_unit(normalized_parent)
+
+        org_unit = OrgUnitRecord(
+            org_unit_id=generated_org_unit_id,
+            name=normalized_name,
+            parent_org_unit_id=normalized_parent,
+            source=normalized_source,
+            provider_id=None,
+            external_id=None,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        with self.store.transaction():
+            self.store.upsert_org_unit(org_unit)
+            self.store.append_audit_event(
+                event_type="ORG_UNIT_CREATED",
+                actor=actor,
+                subject_id=org_unit.org_unit_id,
+                payload={"org_unit": org_unit.to_dict()},
+                occurred_at=timestamp,
+            )
+        return self.get_org_unit_state(org_unit.org_unit_id)
+
+    def update_org_unit(
+        self,
+        *,
+        org_unit_id: str,
+        name: str,
+        parent_org_unit_id: str | None,
+        source: str | None,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Update a canonical org unit that is not provider-managed."""
+        timestamp = occurred_at or self._utcnow()
+        existing = self._require_org_unit(org_unit_id)
+        if not self._org_unit_is_editable(existing):
+            raise DomainValidationError("Provider-managed org units are read-only in the operator UI.")
+        normalized_name = self._normalize_required("name", name)
+        normalized_parent = self._normalize_optional("parent_org_unit_id", parent_org_unit_id)
+        normalized_source = self._normalize_optional("source", source) or existing.source
+        if normalized_parent is not None:
+            if normalized_parent == existing.org_unit_id:
+                raise DomainValidationError("An org unit cannot be its own parent.")
+            self._require_org_unit(normalized_parent)
+            if self._org_unit_parent_creates_cycle(
+                org_unit_id=existing.org_unit_id,
+                parent_org_unit_id=normalized_parent,
+            ):
+                raise DomainValidationError("Updating this parent would create an org unit cycle.")
+        existing_by_name = self.store.find_org_unit_by_name(normalized_name)
+        if existing_by_name is not None and existing_by_name.org_unit_id != existing.org_unit_id:
+            raise DomainValidationError(f"Org unit name '{normalized_name}' already exists.")
+
+        updated = OrgUnitRecord(
+            org_unit_id=existing.org_unit_id,
+            name=normalized_name,
+            parent_org_unit_id=normalized_parent,
+            source=normalized_source,
+            provider_id=existing.provider_id,
+            external_id=existing.external_id,
+            created_at=existing.created_at,
+            updated_at=timestamp,
+        )
+        changes = self._org_unit_changes(previous=existing, updated=updated)
+        if not changes:
+            return self.get_org_unit_state(existing.org_unit_id)
+
+        with self.store.transaction():
+            self.store.upsert_org_unit(updated)
+            self.store.append_audit_event(
+                event_type="ORG_UNIT_UPDATED",
+                actor=actor,
+                subject_id=existing.org_unit_id,
+                payload={"changes": changes},
+                occurred_at=timestamp,
+            )
+        return self.get_org_unit_state(existing.org_unit_id)
+
+    def list_groups(
+        self,
+        *,
+        group_id: str | None = None,
+        name: str | None = None,
+        provider: str | None = None,
+        source: str | None = None,
+        org_unit: str | None = None,
+        page: int | None = None,
+        per_page: int | None = None,
+    ) -> dict[str, object]:
+        """Return canonical groups filtered for operator workflows."""
+        filters = {
+            "group_id": self._normalize_filter_value(group_id),
+            "name": self._normalize_filter_value(name),
+            "provider": self._normalize_filter_value(provider),
+            "source": self._normalize_filter_value(source),
+            "org_unit": self._normalize_filter_value(org_unit),
+        }
+        org_units = {org_unit.org_unit_id: org_unit.name for org_unit in self.store.list_org_units()}
+        memberships = self.store.list_group_memberships()
+        projection_rule_counts: dict[str, int] = {}
+        for rule in self.iam_config.projection_rules:
+            if rule.canonical_group_id is None:
+                continue
+            projection_rule_counts[rule.canonical_group_id] = projection_rule_counts.get(rule.canonical_group_id, 0) + 1
+        drift_counts: dict[str, int] = {}
+        for record in self.store.list_drift_records():
+            drift_counts[record.entity_id] = drift_counts.get(record.entity_id, 0) + 1
+
+        groups = []
+        for group in self.store.list_groups():
+            summary = group.to_dict()
+            summary["org_unit_name"] = org_units.get(group.org_unit_id)
+            summary["direct_user_members"] = sum(
+                1
+                for membership in memberships
+                if membership.group_id == group.group_id and membership.member_type == GroupMemberType.USER
+            )
+            summary["nested_group_members"] = sum(
+                1
+                for membership in memberships
+                if membership.group_id == group.group_id and membership.member_type == GroupMemberType.GROUP
+            )
+            summary["projection_rule_count"] = projection_rule_counts.get(group.group_id, 0)
+            summary["open_drift_count"] = drift_counts.get(group.group_id, 0) + (
+                drift_counts.get(group.external_id, 0) if group.external_id else 0
+            )
+            summary["is_editable"] = self._group_is_editable(group)
+            if self._matches_group_filters(group=summary, filters=filters):
+                groups.append(summary)
+        page_items, pagination = self._paginate_items(groups, page=page, per_page=per_page)
+
+        return {
+            "filters": filters,
+            "groups": page_items,
+            "result_count": len(groups),
+            "page_count": len(page_items),
+            "total_count": len(self.store.list_groups()),
+            "pagination": pagination,
+        }
+
+    def get_group_state(self, group_id: str) -> dict[str, object]:
+        """Return canonical group metadata, memberships, and related control-plane state."""
+        group = self._require_group(group_id)
+        memberships = self.store.list_group_memberships(group_id=group.group_id)
+        parent_memberships = self.store.list_group_memberships(member_id=group.group_id)
+        direct_user_members = []
+        nested_groups = []
+        for membership in memberships:
+            payload = membership.to_dict()
+            if membership.member_type == GroupMemberType.USER:
+                member = self.store.get_user(membership.member_id)
+                payload["member"] = member.to_dict() if member else None
+                direct_user_members.append(payload)
+            else:
+                nested = self.store.get_group(membership.member_id)
+                payload["member"] = nested.to_dict() if nested else None
+                nested_groups.append(payload)
+
+        projection_rules = [
+            self._projection_rule_to_dict(rule)
+            for rule in self.iam_config.projection_rules
+            if rule.canonical_group_id == group.group_id
+        ]
+        projection_targets = {
+            (rule["provider"], rule["target_type"], rule["target_id"])
+            for rule in projection_rules
+        }
+        projection_bindings = [
+            binding.to_dict()
+            for binding in self.store.list_projection_bindings()
+            if (binding.provider_id.value, binding.target_type.value, binding.target_id) in projection_targets
+        ]
+        inbound_mappings = [
+            {
+                "provider": mapping.provider_id.value,
+                "external_group_id": mapping.external_group_id,
+                "display_name": mapping.display_name,
+                "description": mapping.description,
+            }
+            for mapping in self.iam_config.inbound_group_mappings
+            if mapping.canonical_group_id == group.group_id
+        ]
+        relationships = [
+            relationship.to_dict()
+            for relationship in self.store.list_relationships(subject_id=group.group_id)
+            if relationship.subject_type == PrincipalType.GROUP
+        ]
+        inverse_relationships = [
+            relationship.to_dict()
+            for relationship in self.store.list_relationships(object_id=group.group_id)
+            if relationship.object_type == PrincipalType.GROUP
+        ]
+        drift_entity_ids = {group.group_id}
+        if group.external_id:
+            drift_entity_ids.add(group.external_id)
+        drift_records = [
+            record.to_dict()
+            for record in self.store.list_drift_records()
+            if record.entity_id in drift_entity_ids
+        ]
+        parent_groups = []
+        for membership in parent_memberships:
+            if membership.member_type != GroupMemberType.GROUP:
+                continue
+            parent_group = self.store.get_group(membership.group_id)
+            payload = membership.to_dict()
+            payload["group"] = parent_group.to_dict() if parent_group else None
+            parent_groups.append(payload)
+
+        return {
+            "group": group.to_dict(),
+            "is_editable": self._group_is_editable(group),
+            "direct_members": direct_user_members,
+            "nested_groups": nested_groups,
+            "parent_groups": parent_groups,
+            "memberships": [membership.to_dict() for membership in memberships],
+            "inbound_mappings": inbound_mappings,
+            "projection_rules": projection_rules,
+            "projection_bindings": projection_bindings,
+            "relationships": relationships,
+            "inverse_relationships": inverse_relationships,
+            "drift_records": drift_records,
+        }
+
+    def create_group(
+        self,
+        *,
+        group_id: str,
+        name: str,
+        description: str | None,
+        org_unit_id: str | None,
+        source: str | None = None,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Create a canonical group managed by the control plane."""
+        timestamp = occurred_at or self._utcnow()
+        normalized_group_id = self._normalize_required("group_id", group_id)
+        normalized_name = self._normalize_required("name", name)
+        normalized_description = self._normalize_optional("description", description)
+        normalized_org_unit_id = self._normalize_optional("org_unit_id", org_unit_id)
+        normalized_source = self._normalize_optional("source", source) or AccessSource.MANUAL.value
+        if self.store.get_group(normalized_group_id) is not None:
+            raise DomainValidationError(f"Group '{normalized_group_id}' already exists.")
+        if normalized_org_unit_id is not None and self.store.get_org_unit(normalized_org_unit_id) is None:
+            raise NotFoundError(f"Org unit '{normalized_org_unit_id}' was not found.")
+
+        group = GroupRecord(
+            group_id=normalized_group_id,
+            name=normalized_name,
+            description=normalized_description,
+            source=normalized_source,
+            provider_id=None,
+            external_id=None,
+            org_unit_id=normalized_org_unit_id,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        with self.store.transaction():
+            self.store.upsert_group(group)
+            self.store.append_audit_event(
+                event_type="GROUP_CREATED",
+                actor=actor,
+                subject_id=group.group_id,
+                payload={"group": group.to_dict()},
+                occurred_at=timestamp,
+            )
+        return self.get_group_state(group.group_id)
+
+    def update_group(
+        self,
+        *,
+        group_id: str,
+        name: str,
+        description: str | None,
+        org_unit_id: str | None,
+        source: str | None,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Update a canonical group that is not provider-managed."""
+        timestamp = occurred_at or self._utcnow()
+        existing = self._require_group(group_id)
+        if not self._group_is_editable(existing):
+            raise DomainValidationError("Provider-managed groups are read-only in the operator UI.")
+        normalized_name = self._normalize_required("name", name)
+        normalized_description = self._normalize_optional("description", description)
+        normalized_org_unit_id = self._normalize_optional("org_unit_id", org_unit_id)
+        normalized_source = self._normalize_optional("source", source) or existing.source
+        if normalized_org_unit_id is not None and self.store.get_org_unit(normalized_org_unit_id) is None:
+            raise NotFoundError(f"Org unit '{normalized_org_unit_id}' was not found.")
+
+        updated = GroupRecord(
+            group_id=existing.group_id,
+            name=normalized_name,
+            description=normalized_description,
+            source=normalized_source,
+            provider_id=existing.provider_id,
+            external_id=existing.external_id,
+            org_unit_id=normalized_org_unit_id,
+            created_at=existing.created_at,
+            updated_at=timestamp,
+        )
+        changes = self._group_changes(previous=existing, updated=updated)
+        if not changes:
+            return self.get_group_state(existing.group_id)
+
+        with self.store.transaction():
+            self.store.upsert_group(updated)
+            self.store.append_audit_event(
+                event_type="GROUP_UPDATED",
+                actor=actor,
+                subject_id=existing.group_id,
+                payload={"changes": changes},
+                occurred_at=timestamp,
+            )
+        return self.get_group_state(existing.group_id)
+
+    def add_group_member(
+        self,
+        *,
+        group_id: str,
+        member_id: str,
+        member_type: str,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Add a direct user or group member to a canonical group."""
+        timestamp = occurred_at or self._utcnow()
+        group = self._require_group(group_id)
+        if not self._group_is_editable(group):
+            raise DomainValidationError("Provider-managed groups are read-only in the operator UI.")
+        resolved_member_type = self._resolve_group_member_type(member_type)
+        normalized_member_id = self._normalize_required("member_id", member_id)
+        if resolved_member_type == GroupMemberType.USER:
+            self._require_user(normalized_member_id)
+        else:
+            if normalized_member_id == group.group_id:
+                raise DomainValidationError("A group cannot be nested inside itself.")
+            self._require_group(normalized_member_id)
+
+        existing = [
+            membership
+            for membership in self.store.list_group_memberships(group_id=group.group_id)
+            if membership.member_type == resolved_member_type and membership.member_id == normalized_member_id
+        ]
+        manual_membership = next(
+            (membership for membership in existing if membership.source == AccessSource.MANUAL.value),
+            None,
+        )
+        if manual_membership is not None:
+            return self.get_group_state(group.group_id)
+        if existing:
+            raise DomainValidationError(
+                f"Membership already exists from source '{existing[0].source}' and cannot be duplicated."
+            )
+
+        membership = GroupMembership(
+            group_id=group.group_id,
+            member_type=resolved_member_type,
+            member_id=normalized_member_id,
+            source=AccessSource.MANUAL.value,
+            provider_id=None,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        with self.store.transaction():
+            self.store.upsert_group_membership(membership)
+            self.store.append_audit_event(
+                event_type="GROUP_MEMBER_ADDED",
+                actor=actor,
+                subject_id=group.group_id,
+                payload={
+                    "member_type": resolved_member_type.value,
+                    "member_id": normalized_member_id,
+                    "source": AccessSource.MANUAL.value,
+                },
+                occurred_at=timestamp,
+            )
+        return self.get_group_state(group.group_id)
+
+    def remove_group_member(
+        self,
+        *,
+        group_id: str,
+        member_id: str,
+        member_type: str,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Remove a manual direct user or group member from a canonical group."""
+        timestamp = occurred_at or self._utcnow()
+        group = self._require_group(group_id)
+        resolved_member_type = self._resolve_group_member_type(member_type)
+        normalized_member_id = self._normalize_required("member_id", member_id)
+        existing = [
+            membership
+            for membership in self.store.list_group_memberships(group_id=group.group_id)
+            if membership.member_type == resolved_member_type and membership.member_id == normalized_member_id
+        ]
+        manual_membership = next(
+            (membership for membership in existing if membership.source == AccessSource.MANUAL.value),
+            None,
+        )
+        if manual_membership is None:
+            if existing:
+                raise DomainValidationError(
+                    f"Membership is managed by source '{existing[0].source}' and cannot be removed manually."
+                )
+            raise NotFoundError(
+                f"Membership '{group.group_id}:{resolved_member_type.value}:{normalized_member_id}' was not found."
+            )
+
+        with self.store.transaction():
+            self.store.delete_group_membership(
+                group_id=group.group_id,
+                member_type=resolved_member_type,
+                member_id=normalized_member_id,
+                source=AccessSource.MANUAL.value,
+                provider_id=None,
+            )
+            self.store.append_audit_event(
+                event_type="GROUP_MEMBER_REMOVED",
+                actor=actor,
+                subject_id=group.group_id,
+                payload={
+                    "member_type": resolved_member_type.value,
+                    "member_id": normalized_member_id,
+                    "source": AccessSource.MANUAL.value,
+                },
+                occurred_at=timestamp,
+            )
+        return self.get_group_state(group.group_id)
+
+    def list_permissions(self, **filters: object) -> dict[str, object]:
+        """Return permissions using the same filter surface as search_permissions."""
+        return self.search_permissions(**filters)
+
+    def search_permissions(
+        self,
+        *,
+        view: str = "effective_access",
+        principal: str | None = None,
+        app: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        permission: str | None = None,
+        source: str | None = None,
+        page: int | None = None,
+        per_page: int | None = None,
+    ) -> dict[str, object]:
+        """Return permission records grouped by operator view."""
+        normalized_view = self._normalize_filter_value(view) or "effective_access"
+        allowed_views = {
+            "effective_access",
+            "direct_grants",
+            "role_derived_access",
+            "relationship_derived_access",
+            "break_glass_grants",
+            "resource_scoped_permissions",
+        }
+        if normalized_view not in allowed_views:
+            raise DomainValidationError(
+                "Permission view must be one of effective_access, direct_grants, role_derived_access, "
+                "relationship_derived_access, break_glass_grants, or resource_scoped_permissions."
+            )
+
+        filters = {
+            "view": normalized_view,
+            "principal": self._normalize_filter_value(principal),
+            "app": self._normalize_filter_value(app),
+            "resource_type": self._normalize_filter_value(resource_type),
+            "resource_id": self._normalize_filter_value(resource_id),
+            "permission": self._normalize_filter_value(permission),
+            "source": self._normalize_filter_value(source),
+        }
+        records: list[dict[str, object]] = []
+        for user in self.store.list_users():
+            records.extend(self._permission_records_for_user(user=user, view=normalized_view))
+
+        matched = [
+            record
+            for record in records
+            if self._matches_permission_filters(record=record, filters=filters)
+        ]
+        page_items, pagination = self._paginate_items(matched, page=page, per_page=per_page)
+        return {
+            "filters": filters,
+            "view": normalized_view,
+            "views": sorted(allowed_views),
+            "permissions": page_items,
+            "result_count": len(matched),
+            "page_count": len(page_items),
+            "total_count": len(records),
+            "pagination": pagination,
+            "resource_catalog": self.search_resources(
+                app=filters["app"],
+                resource_type=filters["resource_type"],
+                resource_id=filters["resource_id"],
+            )["resources"],
+        }
+
+    def search_resources(
+        self,
+        *,
+        app: str | None = None,
+        resource_type: str | None = None,
+        resource_id: str | None = None,
+        query: str | None = None,
+    ) -> dict[str, object]:
+        """Return canonical resources filtered for permission workflows."""
+        filters = {
+            "app": self._normalize_filter_value(app),
+            "resource_type": self._normalize_filter_value(resource_type),
+            "resource_id": self._normalize_filter_value(resource_id),
+            "query": self._normalize_filter_value(query),
+        }
+        resources = []
+        for resource in self.store.list_resources():
+            payload = resource.to_dict()
+            if filters["app"] and not self._matches_filter_value(payload.get("app_id"), filters["app"]):
+                continue
+            if filters["resource_type"] and not self._matches_filter_value(
+                payload.get("resource_type"),
+                filters["resource_type"],
+            ):
+                continue
+            if filters["resource_id"] and not self._matches_filter_value(
+                payload.get("external_resource_id") or payload.get("resource_id"),
+                filters["resource_id"],
+            ):
+                continue
+            if filters["query"] and not (
+                self._matches_filter_value(payload.get("display_name"), filters["query"])
+                or self._matches_filter_value(payload.get("resource_id"), filters["query"])
+            ):
+                continue
+            resources.append(payload)
+        return {"filters": filters, "resources": resources}
+
+    def add_manual_permission_grant(
+        self,
+        *,
+        user_id: str,
+        app_id: str,
+        permission: str | None,
+        resource_type: str | None,
+        resource_id: str | None,
+        actor: str = "system",
+        reason: str | None = None,
+        entitlement: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Grant durable operator-managed access without using break-glass."""
+        timestamp = occurred_at or self._utcnow()
+        user = self._require_active_user(user_id)
+        normalized_reason = self._normalize_optional("reason", reason)
+        grant_permission = self._build_permission_grant(
+            app_id=app_id,
+            permission=permission,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            entitlement=entitlement,
+        )
+        self.catalog.validate_permission_grant(grant_permission)
+        existing = self.provisioner.get_access(
+            user_id=user.user_id,
+            permission_grant=grant_permission,
+            source=AccessSource.MANUAL,
+        )
+        grant = ProvisionedAccess(
+            user_id=user.user_id,
+            app_id=grant_permission.app_id,
+            resource_type=grant_permission.resource_type,
+            resource_id=grant_permission.resource_id,
+            permission=grant_permission.permission,
+            source=AccessSource.MANUAL,
+            granted_at=timestamp if existing is None else existing.granted_at,
+            expires_at=None,
+            granted_by=actor,
+            reason=normalized_reason,
+            attributes=grant_permission.attributes,
+        )
+        with self.store.transaction():
+            self.provisioner.grant_access(grant)
+            self._record_resource_for_grant(grant_permission, occurred_at=timestamp)
+            self.store.append_audit_event(
+                event_type="MANUAL_PERMISSION_GRANTED" if existing is None else "MANUAL_PERMISSION_UPDATED",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={
+                    "access": grant_permission.to_dict(),
+                    "reason": normalized_reason,
+                },
+                occurred_at=timestamp,
+            )
+            if existing is None:
+                self.store.append_audit_event(
+                    event_type="ACCESS_GRANTED",
+                    actor=actor,
+                    subject_id=user.user_id,
+                    payload={
+                        "access": grant_permission.to_dict(),
+                        "source": AccessSource.MANUAL.value,
+                        "reason": normalized_reason,
+                    },
+                    occurred_at=timestamp,
+                )
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason="manual_access_grant",
+        )
+        return self.get_user_state(user.user_id)
+
+    def remove_manual_permission_grant(
+        self,
+        *,
+        user_id: str,
+        app_id: str,
+        permission: str | None,
+        resource_type: str | None,
+        resource_id: str | None,
+        actor: str = "system",
+        entitlement: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Revoke durable operator-managed access."""
+        timestamp = occurred_at or self._utcnow()
+        user = self._require_user(user_id)
+        grant_permission = self._build_permission_grant(
+            app_id=app_id,
+            permission=permission,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            entitlement=entitlement,
+        )
+        existing = self.provisioner.get_access(
+            user_id=user.user_id,
+            permission_grant=grant_permission,
+            source=AccessSource.MANUAL,
+        )
+        if existing is None:
+            raise NotFoundError(
+                "Manual permission grant "
+                f"'{self._permission_identifier(grant_permission.to_dict())}' was not found for user '{user.user_id}'."
+            )
+        with self.store.transaction():
+            self._revoke_access(
+                grant=existing,
+                actor=actor,
+                occurred_at=timestamp,
+                reason="manual_access_removed",
+            )
+            self.store.append_audit_event(
+                event_type="MANUAL_PERMISSION_REMOVED",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={"access": grant_permission.to_dict()},
+                occurred_at=timestamp,
+            )
+        if user.status == UserStatus.ACTIVE:
+            self._reconcile_user_to_outbound_providers(
+                user_id=user.user_id,
+                actor=actor,
+                occurred_at=timestamp,
+                reason="manual_access_removed",
+            )
+        return self.get_user_state(user.user_id)
 
     def list_roles(self) -> list[dict[str, object]]:
         """Return configured roles and their baseline access."""
@@ -601,11 +1482,332 @@ class IdentityLifecycleService:
             )
         ]
 
-    def show_audit(self, *, limit: int = 50) -> list[dict[str, object]]:
+    def show_audit(
+        self,
+        *,
+        limit: int = 50,
+        event_type: str | None = None,
+        actor: str | None = None,
+        subject_id: str | None = None,
+    ) -> list[dict[str, object]]:
         """Return recent audit events."""
         if limit <= 0:
             raise DomainValidationError("Audit limit must be greater than zero.")
-        return self.store.list_audit_events(limit=limit)
+        return self.store.list_audit_events(
+            limit=limit,
+            event_type=self._normalize_filter_value(event_type),
+            actor=self._normalize_filter_value(actor),
+            subject_id=self._normalize_filter_value(subject_id),
+        )
+
+    def compare_entities(
+        self,
+        *,
+        mode: str,
+        left_id: str | None = None,
+        right_id: str | None = None,
+        provider: str | None = None,
+    ) -> dict[str, object]:
+        """Dispatch compare workflows used by the operator console."""
+        if mode == "user_vs_user":
+            if not left_id or not right_id:
+                raise DomainValidationError("user_vs_user comparison requires left_id and right_id.")
+            return self.compare_user_access(left_user_id=left_id, right_user_id=right_id)
+        if mode == "user_vs_role_baseline":
+            if not left_id or not right_id:
+                raise DomainValidationError("user_vs_role_baseline comparison requires left_id and right_id.")
+            return self.compare_user_to_role_baseline(user_id=left_id, role_id=right_id)
+        if mode == "user_vs_provider_linked_state":
+            if not left_id or not provider:
+                raise DomainValidationError("user_vs_provider_linked_state comparison requires left_id and provider.")
+            return self.compare_user_to_provider_state(user_id=left_id, provider_id=provider)
+        if mode == "group_vs_group":
+            if not left_id or not right_id:
+                raise DomainValidationError("group_vs_group comparison requires left_id and right_id.")
+            return self.compare_group_membership(left_group_id=left_id, right_group_id=right_id)
+        if mode == "effective_access_vs_projection":
+            if not left_id or not provider:
+                raise DomainValidationError("effective_access_vs_projection comparison requires left_id and provider.")
+            return self.compare_user_to_projection(user_id=left_id, provider_id=provider)
+        raise DomainValidationError(
+            "Unsupported compare mode. Expected user_vs_user, user_vs_role_baseline, "
+            "user_vs_provider_linked_state, group_vs_group, or effective_access_vs_projection."
+        )
+
+    def compare_user_access(self, *, left_user_id: str, right_user_id: str) -> dict[str, object]:
+        """Compare two users across profile, access, groups, relationships, and drift."""
+        left_state = self.get_user_state(left_user_id)
+        right_state = self.get_user_state(right_user_id)
+        return {
+            "mode": "user_vs_user",
+            "left": {"label": left_user_id, "type": "user", "summary": left_state["user"]},
+            "right": {"label": right_user_id, "type": "user", "summary": right_state["user"]},
+            "attributes": self._compare_mappings(
+                left={
+                    key: left_state["user"].get(key)
+                    for key in ("name", "email", "department", "manager", "role", "status")
+                },
+                right={
+                    key: right_state["user"].get(key)
+                    for key in ("name", "email", "department", "manager", "role", "status")
+                },
+            ),
+            "permissions": self._compare_permission_lists(
+                left_state["effective_access"],
+                right_state["effective_access"],
+            ),
+            "groups": self._compare_identifier_lists(
+                [
+                    {"id": membership["group_id"], "label": membership["group_id"], "source": membership["source"]}
+                    for membership in left_state["group_memberships"]
+                ],
+                [
+                    {"id": membership["group_id"], "label": membership["group_id"], "source": membership["source"]}
+                    for membership in right_state["group_memberships"]
+                ],
+            ),
+            "relationships": self._compare_identifier_lists(
+                [
+                    {
+                        "id": self._relationship_identifier(relationship),
+                        "label": self._relationship_identifier(relationship),
+                    }
+                    for relationship in left_state["relationships"]
+                ],
+                [
+                    {
+                        "id": self._relationship_identifier(relationship),
+                        "label": self._relationship_identifier(relationship),
+                    }
+                    for relationship in right_state["relationships"]
+                ],
+            ),
+            "drift": self._compare_identifier_lists(
+                [
+                    {
+                        "id": self._drift_identifier(drift),
+                        "label": self._drift_identifier(drift),
+                    }
+                    for drift in left_state["drift_records"]
+                ],
+                [
+                    {
+                        "id": self._drift_identifier(drift),
+                        "label": self._drift_identifier(drift),
+                    }
+                    for drift in right_state["drift_records"]
+                ],
+            ),
+        }
+
+    def compare_user_to_role_baseline(self, *, user_id: str, role_id: str) -> dict[str, object]:
+        """Compare a user's effective access with a role baseline."""
+        state = self.get_user_state(user_id)
+        self.catalog.validate_role(role_id)
+        baseline = [
+            permission.to_dict()
+            for permission in sorted(self.catalog.permissions_for_role(role_id), key=self._permission_sort_key)
+        ]
+        return {
+            "mode": "user_vs_role_baseline",
+            "left": {"label": user_id, "type": "user", "summary": state["user"]},
+            "right": {"label": role_id, "type": "role_baseline", "summary": {"role": role_id}},
+            "attributes": self._compare_mappings(
+                left={"role": state["user"]["role"], "status": state["user"]["status"]},
+                right={"role": role_id, "status": "baseline"},
+            ),
+            "permissions": self._compare_permission_lists(state["effective_access"], baseline),
+            "groups": self._empty_diff(),
+            "relationships": self._empty_diff(),
+            "drift": self._empty_diff(),
+        }
+
+    def compare_user_to_provider_state(self, *, user_id: str, provider_id: str) -> dict[str, object]:
+        """Compare canonical user state to the last linked provider snapshot."""
+        state = self.get_user_state(user_id)
+        provider = self._resolve_provider_id(provider_id)
+        link = next(
+            (item for item in state["linked_identities"] if item["provider"] == provider.value),
+            None,
+        )
+        if link is None:
+            raise NotFoundError(f"User '{user_id}' is not linked to provider '{provider.value}'.")
+        profile = dict(link.get("metadata", {}))
+        provider_attributes = {
+            "external_id": link["external_id"],
+            "external_username": link["external_username"],
+            "email": profile.get("email"),
+            "name": profile.get("name"),
+            "department": profile.get("department"),
+            "manager": profile.get("manager"),
+            "status": profile.get("status") or link["status"],
+            "org_unit": profile.get("org_unit"),
+        }
+        provider_groups = [
+            membership
+            for membership in state["group_memberships"]
+            if membership["provider"] == provider.value
+        ]
+        provider_drift = [
+            drift for drift in state["drift_records"] if drift["provider"] == provider.value
+        ]
+        return {
+            "mode": "user_vs_provider_linked_state",
+            "left": {"label": user_id, "type": "user", "summary": state["user"]},
+            "right": {
+                "label": provider.value,
+                "type": "provider_link",
+                "summary": {"provider": provider.value, "external_id": link["external_id"]},
+            },
+            "attributes": self._compare_mappings(
+                left={
+                    "email": state["user"]["email"],
+                    "name": state["user"]["name"],
+                    "department": state["user"]["department"],
+                    "manager": state["user"]["manager"],
+                    "status": state["user"]["status"],
+                },
+                right=provider_attributes,
+            ),
+            "permissions": self._empty_diff(),
+            "groups": self._compare_identifier_lists(
+                [
+                    {"id": membership["group_id"], "label": membership["group_id"], "source": membership["source"]}
+                    for membership in state["group_memberships"]
+                    if membership["provider"] in {None, provider.value}
+                ],
+                [
+                    {"id": membership["group_id"], "label": membership["group_id"], "source": membership["source"]}
+                    for membership in provider_groups
+                ],
+            ),
+            "relationships": self._empty_diff(),
+            "drift": self._compare_identifier_lists(
+                [],
+                [{"id": self._drift_identifier(drift), "label": self._drift_identifier(drift)} for drift in provider_drift],
+            ),
+        }
+
+    def compare_group_membership(self, *, left_group_id: str, right_group_id: str) -> dict[str, object]:
+        """Compare two groups across metadata, membership, relationships, and drift."""
+        left_state = self.get_group_state(left_group_id)
+        right_state = self.get_group_state(right_group_id)
+        return {
+            "mode": "group_vs_group",
+            "left": {"label": left_group_id, "type": "group", "summary": left_state["group"]},
+            "right": {"label": right_group_id, "type": "group", "summary": right_state["group"]},
+            "attributes": self._compare_mappings(
+                left={
+                    key: left_state["group"].get(key)
+                    for key in ("name", "description", "source", "provider", "org_unit_id")
+                },
+                right={
+                    key: right_state["group"].get(key)
+                    for key in ("name", "description", "source", "provider", "org_unit_id")
+                },
+            ),
+            "permissions": self._compare_identifier_lists(
+                [
+                    {
+                        "id": f"{rule['provider']}:{rule['target_id']}",
+                        "label": f"{rule['provider']} {rule['target_type']} {rule['target_id']}",
+                    }
+                    for rule in left_state["projection_rules"]
+                ],
+                [
+                    {
+                        "id": f"{rule['provider']}:{rule['target_id']}",
+                        "label": f"{rule['provider']} {rule['target_type']} {rule['target_id']}",
+                    }
+                    for rule in right_state["projection_rules"]
+                ],
+            ),
+            "groups": self._compare_identifier_lists(
+                [
+                    {"id": member["member_id"], "label": member["member_id"], "source": member["source"]}
+                    for member in left_state["memberships"]
+                ],
+                [
+                    {"id": member["member_id"], "label": member["member_id"], "source": member["source"]}
+                    for member in right_state["memberships"]
+                ],
+            ),
+            "relationships": self._compare_identifier_lists(
+                [
+                    {
+                        "id": self._relationship_identifier(relationship),
+                        "label": self._relationship_identifier(relationship),
+                    }
+                    for relationship in left_state["relationships"]
+                ],
+                [
+                    {
+                        "id": self._relationship_identifier(relationship),
+                        "label": self._relationship_identifier(relationship),
+                    }
+                    for relationship in right_state["relationships"]
+                ],
+            ),
+            "drift": self._compare_identifier_lists(
+                [
+                    {"id": self._drift_identifier(drift), "label": self._drift_identifier(drift)}
+                    for drift in left_state["drift_records"]
+                ],
+                [
+                    {"id": self._drift_identifier(drift), "label": self._drift_identifier(drift)}
+                    for drift in right_state["drift_records"]
+                ],
+            ),
+        }
+
+    def compare_user_to_projection(self, *, user_id: str, provider_id: str) -> dict[str, object]:
+        """Compare a user's current provider projection bindings with desired targets."""
+        user = self._require_user(user_id)
+        provider = self._resolve_provider_id(provider_id)
+        state = self.get_user_state(user.user_id)
+        desired_rules = [
+            self._projection_rule_to_dict(rule)
+            for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider)
+        ]
+        desired_targets = [
+            {
+                "id": f"{rule['provider']}:{rule['target_type']}:{rule['target_id']}",
+                "label": f"{rule['provider']} {rule['target_type']} {rule['target_id']}",
+                "rule_id": rule["rule_id"],
+                "source_type": rule["source_type"],
+            }
+            for rule in desired_rules
+        ]
+        observed_targets = [
+            {
+                "id": f"{binding['provider']}:{binding['target_type']}:{binding['target_id']}",
+                "label": f"{binding['provider']} {binding['target_type']} {binding['target_id']}",
+                "status": binding["status"],
+            }
+            for binding in state["projection_bindings"]
+            if binding["provider"] == provider.value
+        ]
+        drift = [drift for drift in state["drift_records"] if drift["provider"] == provider.value]
+        return {
+            "mode": "effective_access_vs_projection",
+            "left": {"label": user.user_id, "type": "effective_access", "summary": state["user"]},
+            "right": {
+                "label": provider.value,
+                "type": "desired_projection",
+                "summary": {"provider": provider.value},
+            },
+            "attributes": self._compare_mappings(
+                left={"effective_access_count": len(state["effective_access"])},
+                right={"desired_projection_target_count": len(desired_targets)},
+            ),
+            "permissions": self._compare_permission_lists(state["effective_access"], []),
+            "groups": self._compare_identifier_lists(observed_targets, desired_targets),
+            "relationships": self._empty_diff(),
+            "drift": self._compare_identifier_lists(
+                [],
+                [{"id": self._drift_identifier(item), "label": self._drift_identifier(item)} for item in drift],
+            ),
+        }
 
     def verify_audit(self) -> dict[str, object]:
         """Verify the append-only audit chain."""
@@ -1802,7 +3004,7 @@ class IdentityLifecycleService:
         )
 
     def _effective_permission_set(self, user_id: str) -> set[PermissionGrant]:
-        grants = {grant.to_permission_grant() for grant in self.provisioner.list_access(user_id)}
+        grants = {grant.to_permission_grant() for grant in self._active_grants_for_user(user_id)}
         grants.update(
             PermissionGrant(
                 app_id=str(item["app"]),
@@ -1810,7 +3012,7 @@ class IdentityLifecycleService:
                 resource_id=item["resource_id"],
                 permission=str(item["permission"]),
             )
-            for item in self.authorization.relationship_derived_access(user_id)
+            for item in self._relationship_derived_for_user(user_id)
         )
         return grants
 
@@ -2054,6 +3256,486 @@ class IdentityLifecycleService:
             raise DomainValidationError("Field 'permission' is required.")
         return resolved
 
+    def _normalize_filter_value(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        return normalized or None
+
+    def _matches_filter_value(self, actual: object, expected: str | None) -> bool:
+        if expected is None:
+            return True
+        if actual is None:
+            return False
+        return expected.lower() in str(actual).lower()
+
+    def _enrich_user_summary(
+        self,
+        user: UserRecord,
+        linked_provider_map: dict[str, set[str]],
+    ) -> dict[str, object]:
+        payload = user.to_dict()
+        linked_providers = sorted(linked_provider_map.get(user.user_id, set()))
+        payload["linked_providers"] = linked_providers
+        payload["has_linked_provider"] = bool(linked_providers)
+        return payload
+
+    def _matches_user_filters(self, *, user: dict[str, object], filters: dict[str, str | None]) -> bool:
+        if not self._matches_filter_value(user.get("user_id"), filters["user_id"]):
+            return False
+        if not self._matches_filter_value(user.get("name"), filters["name"]):
+            return False
+        if not self._matches_filter_value(user.get("email"), filters["email"]):
+            return False
+        if not self._matches_filter_value(user.get("role"), filters["role"]):
+            return False
+        if not self._matches_filter_value(user.get("status"), filters["status"]):
+            return False
+        if not self._matches_filter_value(user.get("department"), filters["department"]):
+            return False
+        if not self._matches_filter_value(user.get("manager"), filters["manager"]):
+            return False
+        linked_provider_filter = filters["linked_provider"]
+        if linked_provider_filter is None:
+            return True
+        normalized = linked_provider_filter.lower()
+        linked_providers = [str(item) for item in user.get("linked_providers", [])]
+        if normalized in {"yes", "true", "linked", "present"}:
+            return bool(linked_providers)
+        if normalized in {"no", "false", "unlinked", "none"}:
+            return not linked_providers
+        return any(normalized in provider.lower() for provider in linked_providers)
+
+    def _active_grants_for_user(self, user_id: str) -> list[ProvisionedAccess]:
+        return sorted(self.provisioner.list_access(user_id), key=self._provisioned_access_sort_key)
+
+    def _relationship_derived_for_user(self, user_id: str) -> list[dict[str, object]]:
+        return sorted(
+            self.authorization.relationship_derived_access(user_id),
+            key=lambda item: self._permission_sort_key(
+                PermissionGrant(
+                    app_id=str(item["app"]),
+                    resource_type=item["resource_type"],
+                    resource_id=item["resource_id"],
+                    permission=str(item["permission"]),
+                )
+            ),
+        )
+
+    def _effective_access_for_user(
+        self,
+        user_id: str,
+        *,
+        grants: list[ProvisionedAccess] | None = None,
+        relationship_derived: list[dict[str, object]] | None = None,
+    ) -> list[PermissionGrant]:
+        current_grants = grants if grants is not None else self._active_grants_for_user(user_id)
+        derived = relationship_derived if relationship_derived is not None else self._relationship_derived_for_user(user_id)
+        return sorted(
+            {
+                grant.to_permission_grant() for grant in current_grants
+            }
+            | {
+                PermissionGrant(
+                    app_id=str(item["app"]),
+                    resource_type=item["resource_type"],
+                    resource_id=item["resource_id"],
+                    permission=str(item["permission"]),
+                )
+                for item in derived
+            },
+            key=self._permission_sort_key,
+        )
+
+    def _user_profile_changes(
+        self,
+        *,
+        previous: UserRecord,
+        updated: UserRecord,
+    ) -> dict[str, dict[str, str | None]]:
+        changes: dict[str, dict[str, str | None]] = {}
+        for field_name in ("name", "email", "department", "manager", "role"):
+            previous_value = getattr(previous, field_name)
+            updated_value = getattr(updated, field_name)
+            if previous_value == updated_value:
+                continue
+            changes[field_name] = {"previous": previous_value, "new": updated_value}
+        return changes
+
+    def _control_plane_precedence_rank(self, field_name: str) -> int:
+        rule = self.iam_config.field_authority.get(field_name)
+        if rule is None:
+            return 0
+        try:
+            return rule.precedence.index(CONTROL_PLANE_SOURCE)
+        except ValueError:
+            return len(rule.precedence)
+
+    def _matches_group_filters(self, *, group: dict[str, object], filters: dict[str, str | None]) -> bool:
+        if not self._matches_filter_value(group.get("group_id"), filters["group_id"]):
+            return False
+        if not self._matches_filter_value(group.get("name"), filters["name"]):
+            return False
+        if not self._matches_filter_value(group.get("provider"), filters["provider"]):
+            return False
+        if not self._matches_filter_value(group.get("source"), filters["source"]):
+            return False
+        if not (
+            self._matches_filter_value(group.get("org_unit_id"), filters["org_unit"])
+            or self._matches_filter_value(group.get("org_unit_name"), filters["org_unit"])
+        ):
+            return False
+        return True
+
+    @staticmethod
+    def _group_is_editable(group: GroupRecord) -> bool:
+        return group.provider_id is None
+
+    @staticmethod
+    def _org_unit_is_editable(org_unit: OrgUnitRecord) -> bool:
+        return org_unit.provider_id is None
+
+    def _group_changes(
+        self,
+        *,
+        previous: GroupRecord,
+        updated: GroupRecord,
+    ) -> dict[str, dict[str, str | None]]:
+        changes: dict[str, dict[str, str | None]] = {}
+        for field_name in ("name", "description", "source", "org_unit_id"):
+            previous_value = getattr(previous, field_name)
+            updated_value = getattr(updated, field_name)
+            if previous_value == updated_value:
+                continue
+            changes[field_name] = {"previous": previous_value, "new": updated_value}
+        return changes
+
+    def _org_unit_changes(
+        self,
+        *,
+        previous: OrgUnitRecord,
+        updated: OrgUnitRecord,
+    ) -> dict[str, dict[str, str | None]]:
+        changes: dict[str, dict[str, str | None]] = {}
+        for field_name in ("name", "parent_org_unit_id", "source"):
+            previous_value = getattr(previous, field_name)
+            updated_value = getattr(updated, field_name)
+            if previous_value == updated_value:
+                continue
+            changes[field_name] = {"previous": previous_value, "new": updated_value}
+        return changes
+
+    def _paginate_items(
+        self,
+        items: list[object],
+        *,
+        page: int | None,
+        per_page: int | None,
+    ) -> tuple[list[object], dict[str, int | bool | None]]:
+        total_items = len(items)
+        if page is None and per_page is None:
+            return items, {
+                "page": 1,
+                "per_page": total_items,
+                "total_items": total_items,
+                "total_pages": 1,
+                "has_previous": False,
+                "has_next": False,
+                "previous_page": None,
+                "next_page": None,
+                "start_index": 1 if total_items else 0,
+                "end_index": total_items,
+                "is_paginated": False,
+            }
+
+        resolved_per_page = self._resolve_per_page(per_page, default=25)
+        total_pages = max(1, (total_items + resolved_per_page - 1) // resolved_per_page)
+        resolved_page = self._resolve_page(page, total_pages=total_pages)
+        start = (resolved_page - 1) * resolved_per_page
+        end = start + resolved_per_page
+        page_items = items[start:end]
+        start_index = start + 1 if total_items else 0
+        end_index = min(end, total_items)
+        return page_items, {
+            "page": resolved_page,
+            "per_page": resolved_per_page,
+            "total_items": total_items,
+            "total_pages": total_pages,
+            "has_previous": resolved_page > 1,
+            "has_next": resolved_page < total_pages,
+            "previous_page": resolved_page - 1 if resolved_page > 1 else None,
+            "next_page": resolved_page + 1 if resolved_page < total_pages else None,
+            "start_index": start_index,
+            "end_index": end_index,
+            "is_paginated": total_pages > 1,
+        }
+
+    @staticmethod
+    def _resolve_page(value: int | None, *, total_pages: int) -> int:
+        if value is None:
+            return 1
+        return max(1, min(value, total_pages))
+
+    @staticmethod
+    def _resolve_per_page(value: int | None, *, default: int) -> int:
+        if value is None:
+            return default
+        return max(1, min(value, 100))
+
+    def _org_unit_parent_creates_cycle(
+        self,
+        *,
+        org_unit_id: str,
+        parent_org_unit_id: str,
+    ) -> bool:
+        visited: set[str] = set()
+        current = self.store.get_org_unit(parent_org_unit_id)
+        while current is not None and current.org_unit_id not in visited:
+            if current.org_unit_id == org_unit_id:
+                return True
+            visited.add(current.org_unit_id)
+            current = self.store.get_org_unit(current.parent_org_unit_id) if current.parent_org_unit_id else None
+        return False
+
+    @staticmethod
+    def _projection_rule_to_dict(rule: ProjectionRule) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "rule_id": rule.rule_id,
+            "provider": rule.provider_id.value,
+            "source_type": rule.source_type.value,
+            "target_type": rule.target_type.value,
+            "target_id": rule.target_id,
+            "role_id": rule.role_id,
+            "canonical_group_id": rule.canonical_group_id,
+        }
+        if rule.permission_grant is not None:
+            payload["permission_grant"] = rule.permission_grant.to_dict()
+        return payload
+
+    def _permission_records_for_user(self, *, user: UserRecord, view: str) -> list[dict[str, object]]:
+        grants = self._active_grants_for_user(user.user_id)
+        derived = self._relationship_derived_for_user(user.user_id)
+        if view == "effective_access":
+            source_map: dict[str, set[str]] = {}
+            for grant in grants:
+                identifier = self._permission_identifier(grant.to_dict())
+                source_map.setdefault(identifier, set()).add(grant.source.value)
+            for item in derived:
+                identifier = self._permission_identifier(item)
+                source_map.setdefault(identifier, set()).add("relationship")
+            records = []
+            for permission in self._effective_access_for_user(user.user_id, grants=grants, relationship_derived=derived):
+                payload = permission.to_dict()
+                identifier = self._permission_identifier(payload)
+                records.append(
+                    {
+                        "principal": user.user_id,
+                        "principal_name": user.name,
+                        "principal_email": user.email,
+                        "principal_status": user.status.value,
+                        "app": payload["app"],
+                        "resource_type": payload["resource_type"],
+                        "resource_id": payload["resource_id"],
+                        "permission": payload["permission"],
+                        "source": ", ".join(sorted(source_map.get(identifier, {"effective"}))),
+                        "granted_at": None,
+                        "expires_at": None,
+                        "granted_by": None,
+                        "reason": None,
+                        "is_manual": "manual" in source_map.get(identifier, set()),
+                    }
+                )
+            return sorted(records, key=self._permission_record_sort_key)
+
+        grant_records: list[dict[str, object]] = []
+        if view == "direct_grants":
+            scoped_grants = [grant for grant in grants if grant.source == AccessSource.MANUAL]
+        elif view == "role_derived_access":
+            scoped_grants = [grant for grant in grants if grant.source == AccessSource.ROLE]
+        elif view == "break_glass_grants":
+            scoped_grants = [grant for grant in grants if grant.source == AccessSource.BREAK_GLASS]
+        elif view == "resource_scoped_permissions":
+            scoped_grants = [grant for grant in grants if grant.resource_type is not None]
+        else:
+            scoped_grants = []
+        for grant in scoped_grants:
+            grant_records.append(
+                self._permission_record_from_grant(user=user, grant=grant)
+            )
+        if view == "relationship_derived_access":
+            grant_records.extend(
+                self._permission_record_from_relationship(user=user, item=item)
+                for item in derived
+            )
+        if view == "resource_scoped_permissions":
+            grant_records.extend(
+                self._permission_record_from_relationship(user=user, item=item)
+                for item in derived
+                if item["resource_type"] is not None
+            )
+        return sorted(grant_records, key=self._permission_record_sort_key)
+
+    def _permission_record_from_grant(
+        self,
+        *,
+        user: UserRecord,
+        grant: ProvisionedAccess,
+    ) -> dict[str, object]:
+        return {
+            "principal": user.user_id,
+            "principal_name": user.name,
+            "principal_email": user.email,
+            "principal_status": user.status.value,
+            "app": grant.app_id,
+            "resource_type": grant.resource_type,
+            "resource_id": grant.resource_id,
+            "permission": grant.permission,
+            "source": grant.source.value,
+            "granted_at": grant.granted_at.isoformat(),
+            "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
+            "granted_by": grant.granted_by,
+            "reason": grant.reason,
+            "is_manual": grant.source == AccessSource.MANUAL,
+        }
+
+    def _permission_record_from_relationship(
+        self,
+        *,
+        user: UserRecord,
+        item: dict[str, object],
+    ) -> dict[str, object]:
+        relationship = item.get("relationship", {})
+        return {
+            "principal": user.user_id,
+            "principal_name": user.name,
+            "principal_email": user.email,
+            "principal_status": user.status.value,
+            "app": item["app"],
+            "resource_type": item["resource_type"],
+            "resource_id": item["resource_id"],
+            "permission": item["permission"],
+            "source": "relationship",
+            "granted_at": None,
+            "expires_at": None,
+            "granted_by": None,
+            "reason": relationship.get("relation"),
+            "via_group_id": item.get("via_group_id"),
+            "relationship": relationship,
+            "is_manual": False,
+        }
+
+    def _matches_permission_filters(self, *, record: dict[str, object], filters: dict[str, str | None]) -> bool:
+        if filters["principal"] and not (
+            self._matches_filter_value(record.get("principal"), filters["principal"])
+            or self._matches_filter_value(record.get("principal_name"), filters["principal"])
+            or self._matches_filter_value(record.get("principal_email"), filters["principal"])
+        ):
+            return False
+        if not self._matches_filter_value(record.get("app"), filters["app"]):
+            return False
+        if not self._matches_filter_value(record.get("resource_type"), filters["resource_type"]):
+            return False
+        if not self._matches_filter_value(record.get("resource_id"), filters["resource_id"]):
+            return False
+        if not self._matches_filter_value(record.get("permission"), filters["permission"]):
+            return False
+        if not self._matches_filter_value(record.get("source"), filters["source"]):
+            return False
+        return True
+
+    @staticmethod
+    def _permission_record_sort_key(record: dict[str, object]) -> tuple[str, str, str, str, str]:
+        return (
+            str(record.get("principal", "")),
+            str(record.get("app", "")),
+            str(record.get("resource_type") or ""),
+            str(record.get("resource_id") or ""),
+            str(record.get("permission", "")),
+        )
+
+    @staticmethod
+    def _compare_mappings(left: dict[str, object], right: dict[str, object]) -> dict[str, list[dict[str, object]]]:
+        shared: list[dict[str, object]] = []
+        mismatched: list[dict[str, object]] = []
+        only_left: list[dict[str, object]] = []
+        only_right: list[dict[str, object]] = []
+        for key in sorted(set(left) | set(right)):
+            if key not in right:
+                only_left.append({"field": key, "value": left[key]})
+            elif key not in left:
+                only_right.append({"field": key, "value": right[key]})
+            elif left[key] == right[key]:
+                shared.append({"field": key, "value": left[key]})
+            else:
+                mismatched.append({"field": key, "left": left[key], "right": right[key]})
+        return {
+            "shared": shared,
+            "mismatched": mismatched,
+            "only_left": only_left,
+            "only_right": only_right,
+        }
+
+    def _compare_permission_lists(
+        self,
+        left: list[dict[str, object]],
+        right: list[dict[str, object]],
+    ) -> dict[str, list[dict[str, object]]]:
+        return self._compare_identifier_lists(
+            [
+                {
+                    **permission,
+                    "id": self._permission_identifier(permission),
+                    "label": self._permission_identifier(permission),
+                }
+                for permission in left
+            ],
+            [
+                {
+                    **permission,
+                    "id": self._permission_identifier(permission),
+                    "label": self._permission_identifier(permission),
+                }
+                for permission in right
+            ],
+        )
+
+    @staticmethod
+    def _compare_identifier_lists(
+        left: list[dict[str, object]],
+        right: list[dict[str, object]],
+    ) -> dict[str, list[dict[str, object]]]:
+        left_map = {str(item["id"]): item for item in left}
+        right_map = {str(item["id"]): item for item in right}
+        return {
+            "shared": [left_map[key] for key in sorted(set(left_map) & set(right_map))],
+            "only_left": [left_map[key] for key in sorted(set(left_map) - set(right_map))],
+            "only_right": [right_map[key] for key in sorted(set(right_map) - set(left_map))],
+            "mismatched": [],
+        }
+
+    @staticmethod
+    def _empty_diff() -> dict[str, list[dict[str, object]]]:
+        return {"shared": [], "only_left": [], "only_right": [], "mismatched": []}
+
+    @staticmethod
+    def _permission_identifier(permission: dict[str, object]) -> str:
+        resource_type = permission.get("resource_type")
+        resource_id = permission.get("resource_id")
+        if resource_type and resource_id:
+            return f"{permission['app']}:{resource_type}:{resource_id}:{permission['permission']}"
+        return f"{permission['app']}:{permission['permission']}"
+
+    @staticmethod
+    def _relationship_identifier(relationship: dict[str, object]) -> str:
+        return (
+            f"{relationship['subject_type']}:{relationship['subject_id']}:"
+            f"{relationship['relation']}:{relationship['object_type']}:{relationship['object_id']}"
+        )
+
+    @staticmethod
+    def _drift_identifier(drift: dict[str, object]) -> str:
+        return f"{drift['provider']}:{drift['entity_id']}:{drift['drift_kind']}:{drift['status']}"
+
     def _normalize_user_fields(self, **fields: str) -> dict[str, str]:
         return {field_name: self._normalize_required(field_name, value) for field_name, value in fields.items()}
 
@@ -2072,11 +3754,32 @@ class IdentityLifecycleService:
         normalized = self._normalize_optional("email", value)
         return normalized.lower() if normalized else None
 
+    def _resolve_group_member_type(self, value: str) -> GroupMemberType:
+        normalized = self._normalize_required("member_type", value)
+        try:
+            return GroupMemberType(normalized)
+        except ValueError as exc:
+            raise DomainValidationError(
+                "member_type must be 'user' or 'group'."
+            ) from exc
+
     def _require_user(self, user_id: str) -> UserRecord:
         user = self.store.get_user(self._normalize_required("user_id", user_id))
         if user is None:
             raise NotFoundError(f"User '{user_id}' was not found.")
         return user
+
+    def _require_group(self, group_id: str) -> GroupRecord:
+        group = self.store.get_group(self._normalize_required("group_id", group_id))
+        if group is None:
+            raise NotFoundError(f"Group '{group_id}' was not found.")
+        return group
+
+    def _require_org_unit(self, org_unit_id: str) -> OrgUnitRecord:
+        org_unit = self.store.get_org_unit(self._normalize_required("org_unit_id", org_unit_id))
+        if org_unit is None:
+            raise NotFoundError(f"Org unit '{org_unit_id}' was not found.")
+        return org_unit
 
     def _require_active_user(self, user_id: str) -> UserRecord:
         user = self._require_user(user_id)

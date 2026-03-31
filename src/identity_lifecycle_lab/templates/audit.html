@@ -1,28 +1,48 @@
 {% extends "base.html" %}
 
 {% block content %}
-  <section class="panel-grid">
+  <section class="page-grid two-column">
     <article class="panel">
       <div class="panel-heading">
-        <h2>Audit Verification</h2>
+        <h3>Audit Verification</h3>
         <p>Hash-chain validation status for the append-only audit log.</p>
       </div>
       <p class="verification {{ 'valid' if audit_status.audit_chain_valid else 'invalid' }}">
         Audit chain valid: {{ audit_status.audit_chain_valid }}
       </p>
-      <form class="inline-form" method="get" action="{{ url_for('audit_log') }}">
+      <form class="form-grid columns-2" method="get" action="{{ url_for('audit_log') }}">
         <label>Limit
           <input type="number" min="1" max="200" name="limit" value="{{ limit }}">
         </label>
+        <label>Event Type
+          <input name="event_type" value="{{ filters.event_type }}" placeholder="USER_CREATED">
+        </label>
+        <label>Actor
+          <input name="actor" value="{{ filters.actor }}" placeholder="web.ui">
+        </label>
+        <label>Subject
+          <input name="subject_id" value="{{ filters.subject_id }}" placeholder="u1001">
+        </label>
         <button type="submit">Refresh</button>
       </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h3>Evidence Notes</h3>
+        <p>Events remain append-only and hash-linked. Use the subject field to pivot back to Users, Groups, Permissions, or Sync workflows.</p>
+      </div>
+      <ul class="compact-list">
+        <li>Profile edits, group edits, manual permission edits, break-glass, sync, and provider actions are all auditable.</li>
+        <li>Filtered results still preserve event order because the underlying log remains immutable.</li>
+      </ul>
     </article>
   </section>
 
   <section class="panel">
     <div class="panel-heading">
-      <h2>Recent Events</h2>
-      <p>Newest events appear first. Every event is append-only and hash-linked.</p>
+      <h3>Audit Events</h3>
+      <p>Newest events appear first.</p>
     </div>
     <div class="table-wrap">
       <table>
@@ -48,7 +68,7 @@
             </tr>
           {% else %}
             <tr>
-              <td colspan="6">No audit events recorded yet.</td>
+              <td colspan="6"><div class="empty-state">No audit events matched the current filters.</div></td>
             </tr>
           {% endfor %}
         </tbody>
@@ -56,4 +76,3 @@
     </div>
   </section>
 {% endblock %}
-

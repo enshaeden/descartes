@@ -252,17 +252,35 @@ class SqliteStateStore:
             ),
         )
 
-    def list_audit_events(self, *, limit: int) -> list[dict[str, object]]:
+    def list_audit_events(
+        self,
+        *,
+        limit: int,
+        event_type: str | None = None,
+        actor: str | None = None,
+        subject_id: str | None = None,
+    ) -> list[dict[str, object]]:
         """Return recent audit events in reverse chronological order."""
-        rows = self.connection.execute(
-            """
+        query = """
             SELECT event_id, occurred_at, event_type, actor, subject_id, payload_json, previous_hash, event_hash
             FROM audit_events
-            ORDER BY event_id DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+        """
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if event_type is not None:
+            conditions.append("event_type = ?")
+            parameters.append(event_type)
+        if actor is not None:
+            conditions.append("actor = ?")
+            parameters.append(actor)
+        if subject_id is not None:
+            conditions.append("subject_id = ?")
+            parameters.append(subject_id)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY event_id DESC LIMIT ?"
+        parameters.append(limit)
+        rows = self.connection.execute(query, tuple(parameters)).fetchall()
         return [
             {
                 "event_id": row["event_id"],
@@ -606,6 +624,61 @@ class SqliteStateStore:
                 """
             ).fetchall()
         return [self._group_membership_from_row(row) for row in rows]
+
+    def upsert_group_membership(self, membership: GroupMembership) -> None:
+        """Create or update a single canonical group membership."""
+        self.connection.execute(
+            """
+            INSERT INTO group_memberships (
+                group_id,
+                member_type,
+                member_id,
+                source,
+                provider_id,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(group_id, member_type, member_id, source) DO UPDATE SET
+                provider_id = excluded.provider_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                membership.group_id,
+                membership.member_type.value,
+                membership.member_id,
+                membership.source,
+                membership.provider_id.value if membership.provider_id else None,
+                _serialize_timestamp(membership.created_at),
+                _serialize_timestamp(membership.updated_at),
+            ),
+        )
+
+    def delete_group_membership(
+        self,
+        *,
+        group_id: str,
+        member_type: GroupMemberType,
+        member_id: str,
+        source: str,
+        provider_id: ProviderId | None,
+    ) -> None:
+        """Delete a single canonical group membership."""
+        if provider_id is None:
+            self.connection.execute(
+                """
+                DELETE FROM group_memberships
+                WHERE group_id = ? AND member_type = ? AND member_id = ? AND source = ? AND provider_id IS NULL
+                """,
+                (group_id, member_type.value, member_id, source),
+            )
+            return
+        self.connection.execute(
+            """
+            DELETE FROM group_memberships
+            WHERE group_id = ? AND member_type = ? AND member_id = ? AND source = ? AND provider_id = ?
+            """,
+            (group_id, member_type.value, member_id, source, provider_id.value),
+        )
 
     def upsert_org_unit(self, org_unit: OrgUnitRecord) -> None:
         """Create or update an organizational unit."""
@@ -1388,7 +1461,7 @@ class SqliteStateStore:
                 resource_type TEXT,
                 resource_id TEXT,
                 permission TEXT NOT NULL,
-                source TEXT NOT NULL CHECK (source IN ('role', 'break_glass')),
+                source TEXT NOT NULL CHECK (source IN ('role', 'manual', 'break_glass')),
                 granted_at TEXT NOT NULL,
                 expires_at TEXT,
                 granted_by TEXT,
@@ -1439,6 +1512,8 @@ class SqliteStateStore:
             ON provisioned_access (source, expires_at);
             """
         )
+        if not self._provisioned_access_schema_supports_manual_source():
+            self._rebuild_provisioned_access_for_manual_source()
 
     def _migrate_legacy_provisioned_access_table(self) -> None:
         with self.transaction():
@@ -1475,6 +1550,53 @@ class SqliteStateStore:
                 """
             )
             self.connection.execute("DROP TABLE provisioned_access_legacy")
+
+    def _provisioned_access_schema_supports_manual_source(self) -> bool:
+        row = self.connection.execute(
+            """
+            SELECT sql
+            FROM sqlite_master
+            WHERE type = 'table' AND name = 'provisioned_access'
+            """
+        ).fetchone()
+        schema_sql = str(row["sql"]) if row and row["sql"] else ""
+        return "'manual'" in schema_sql
+
+    def _rebuild_provisioned_access_for_manual_source(self) -> None:
+        with self.transaction():
+            self.connection.execute("ALTER TABLE provisioned_access RENAME TO provisioned_access_old")
+            self._create_provisioned_access_table()
+            self.connection.execute(
+                """
+                INSERT INTO provisioned_access (
+                    user_id,
+                    app_id,
+                    resource_type,
+                    resource_id,
+                    permission,
+                    source,
+                    granted_at,
+                    expires_at,
+                    granted_by,
+                    reason,
+                    attributes_json
+                )
+                SELECT
+                    user_id,
+                    app_id,
+                    resource_type,
+                    resource_id,
+                    permission,
+                    source,
+                    granted_at,
+                    expires_at,
+                    granted_by,
+                    reason,
+                    attributes_json
+                FROM provisioned_access_old
+                """
+            )
+            self.connection.execute("DROP TABLE provisioned_access_old")
 
     def _table_columns(self, table_name: str) -> set[str]:
         rows = self.connection.execute(f"PRAGMA table_info({table_name})").fetchall()

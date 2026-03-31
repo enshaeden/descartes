@@ -20,6 +20,7 @@ class AccessSource(StrEnum):
     """Source of a permission grant."""
 
     ROLE = "role"
+    MANUAL = "manual"
     BREAK_GLASS = "break_glass"
 
 
