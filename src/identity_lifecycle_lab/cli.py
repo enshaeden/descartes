@@ -13,6 +13,10 @@ from identity_lifecycle_lab.logging_utils import configure_logging
 
 
 DEFAULT_DB_PATH = Path("state/identity-lifecycle-lab.db")
+DB_PATH_HELP = "Path to the SQLite database."
+CONFIG_DIR_HELP = (
+    "Directory containing apps.yaml, roles.yaml, policies.yaml, and optional iam.yaml."
+)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,22 +109,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser."""
-    parser = argparse.ArgumentParser(description="Identity lifecycle and access management lab.")
-    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help="Path to the SQLite database.")
-    parser.add_argument(
-        "--config-dir",
-        type=Path,
-        default=None,
-        help="Directory containing apps.yaml, roles.yaml, and policies.yaml.",
+    parser = argparse.ArgumentParser(
+        description="Identity lifecycle and IAM control-plane simulator."
     )
+    _add_runtime_args(parser)
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help="Path to the SQLite database.")
-    common.add_argument(
-        "--config-dir",
-        type=Path,
-        default=None,
-        help="Directory containing apps.yaml, roles.yaml, and policies.yaml.",
-    )
+    _add_runtime_args(common)
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -241,6 +235,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("verify-audit", parents=[common], help="Verify the audit hash chain.")
     return parser
+
+
+def _add_runtime_args(parser: argparse.ArgumentParser) -> None:
+    """Add the shared database and config flags used by CLI entry points."""
+    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help=DB_PATH_HELP)
+    parser.add_argument("--config-dir", type=Path, default=None, help=CONFIG_DIR_HELP)
 
 
 def _import_users(*, service: object, file_path: Path, actor: str) -> dict[str, object]:

@@ -75,7 +75,7 @@
     <article class="panel">
       <div class="panel-heading">
         <h3>Create Org Unit</h3>
-        <p>Create canonical org units directly from the operator console instead of pre-seeding them in storage.</p>
+        <p>Create control-plane-managed org units directly from the UI.</p>
       </div>
       <form class="form-grid columns-2" method="post" action="{{ url_for('create_org_unit_route') }}">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">

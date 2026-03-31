@@ -261,13 +261,13 @@
   <section class="panel">
     <div class="panel-heading">
       <h3>Application Permission Catalog</h3>
-      <p>Use this catalog to validate app IDs, legacy permissions, and scoped resource types before editing grants.</p>
+      <p>Use this catalog to validate app IDs, flat permissions, and scoped resource types before editing grants.</p>
     </div>
     <div class="catalog-grid">
       {% for app in applications %}
         <article class="catalog-card">
           <h4>{{ app.app_id }} - {{ app.display_name }}</h4>
-          <p class="muted">Legacy permissions: {{ app.legacy_permissions | join(", ") if app.legacy_permissions else "none" }}</p>
+          <p class="muted">Flat permissions: {{ app.legacy_permissions | join(", ") if app.legacy_permissions else "none" }}</p>
           <ul class="compact-list">
             {% for scoped in app.scoped_resources %}
               <li>{{ scoped.resource_type }}: {{ scoped.permissions | join(", ") }}</li>

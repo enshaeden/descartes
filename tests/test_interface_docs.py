@@ -322,6 +322,20 @@ def test_openapi_doc_tracks_api_route_inventory(
     )
 
 
+def test_openapi_doc_does_not_double_prefix_versioned_paths(project_root: Path) -> None:
+    _, _, openapi_doc_path = _docs_paths(project_root)
+    payload = yaml.safe_load(_read(openapi_doc_path))
+
+    servers = payload.get("servers", []) if isinstance(payload, dict) else []
+    paths = payload.get("paths", {}) if isinstance(payload, dict) else {}
+    documented_paths = {path for path in paths if isinstance(path, str)}
+
+    if any(path.startswith("/api/v1") for path in documented_paths):
+        assert {server.get("url") for server in servers if isinstance(server, dict)} == {"/"}, (
+            "docs/openapi.yaml uses versioned paths, so the OpenAPI server base must stay at '/'."
+        )
+
+
 def test_service_api_doc_tracks_public_service_methods(project_root: Path) -> None:
     _, service_doc_path, _ = _docs_paths(project_root)
     documented = _documented_service_methods(_read(service_doc_path))

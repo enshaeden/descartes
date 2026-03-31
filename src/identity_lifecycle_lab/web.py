@@ -13,7 +13,7 @@ from flask import Flask, abort, flash, redirect, render_template, request, sessi
 
 from identity_lifecycle_lab.api import create_api_blueprint, json_error_response
 from identity_lifecycle_lab.bootstrap import build_service
-from identity_lifecycle_lab.cli import DEFAULT_DB_PATH
+from identity_lifecycle_lab.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
 from identity_lifecycle_lab.domain.exceptions import IdentityLifecycleError, NotFoundError
 from identity_lifecycle_lab.logging_utils import configure_logging, log_structured
 
@@ -747,13 +747,7 @@ def create_app(
 
 def main(argv: list[str] | None = None) -> int:
     """Run the local web server."""
-    parser = argparse.ArgumentParser(description="Web UI for the identity lifecycle lab.")
-    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH)
-    parser.add_argument("--config-dir", type=Path, default=None)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--secret-key", default=None)
+    parser = build_parser()
     args = parser.parse_args(argv)
 
     app = create_app(
@@ -763,6 +757,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     app.run(host=args.host, port=args.port, debug=args.debug)
     return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the web entry-point parser."""
+    parser = argparse.ArgumentParser(
+        description="Server-rendered operator UI and JSON API for the identity lifecycle lab."
+    )
+    parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help=DB_PATH_HELP)
+    parser.add_argument("--config-dir", type=Path, default=None, help=CONFIG_DIR_HELP)
+    parser.add_argument("--host", default="127.0.0.1", help="Host interface to bind the Flask server.")
+    parser.add_argument("--port", type=int, default=8000, help="TCP port for the Flask server.")
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable Flask debug mode for local development.",
+    )
+    parser.add_argument(
+        "--secret-key",
+        default=None,
+        help="Explicit Flask secret key. Defaults to the environment variable or a generated key.",
+    )
+    return parser
 
 
 def _handle_domain_error(*, logger: logging.Logger, action: str, message: str, redirect_target: str):

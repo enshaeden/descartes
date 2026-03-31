@@ -40,6 +40,13 @@ def test_overview_renders_sidebar_navigation(client):
     assert b"Audit" in response.data
 
 
+def test_dashboard_redirects_to_overview(client):
+    response = client.get("/dashboard", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/")
+
+
 def test_users_list_and_search(client, web_app):
     service = web_app.extensions["identity_lifecycle_service"]
     service.create_user(

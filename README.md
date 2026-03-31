@@ -1,10 +1,10 @@
 # identity-lifecycle-lab
 
-`identity-lifecycle-lab` is a portfolio project that simulates an identity and access management lifecycle using production-style patterns instead of ad hoc scripts. It now extends the original scoped-permission lifecycle lab into a small canonical IAM control plane with joiner, mover, leaver, rehire, RBAC + ReBAC evaluation, bi-directional Okta and Microsoft Entra ID sync, provider projection, immutable audit logging, and local persistence with SQLite.
+`identity-lifecycle-lab` is a local identity lifecycle and IAM control-plane simulator. It includes joiner, mover, leaver, and rehire workflows; RBAC + ReBAC evaluation; bi-directional Okta and Microsoft Entra ID sync; provider projection; immutable audit logging; and SQLite-backed state.
 
 The implementation is intentionally vendor-neutral. It uses general IAM concepts that are common across Okta, Entra ID, Google Workspace, GitHub, Jira, and PagerDuty style environments without copying any employer-specific workflows or data.
 
-The current version still uses the generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, Jira project access is the second, and Okta application access is the third. The new IAM features build on that foundation instead of replacing it with flat entitlements.
+The access model uses `app + optional resource scope + permission`. GitHub repository access, Jira project access, and Okta application access all use that same core shape.
 
 ## Why this project exists
 
@@ -94,6 +94,8 @@ identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
 Then open `http://127.0.0.1:8000`.
 
 The default database path is `state/identity-lifecycle-lab.db`. Override it with `--db-path` when needed.
+
+By default the CLI and web entry points read configuration from `config/` and expect `apps.yaml`, `roles.yaml`, `policies.yaml`, and optional `iam.yaml`.
 
 If you prefer the module entry point instead of the installed script:
 
@@ -257,7 +259,7 @@ Applications can expose either:
 - `legacy_entitlements` for flat permissions such as `okta/app_admin`
 - `scoped_resources` for resource-aware permissions such as GitHub repositories, Jira projects, or Okta applications
 
-Compatibility decision:
+Retained compatibility:
 
 - legacy YAML keys such as `supported_entitlements`, `entitlement`, and `allowed_entitlements` are still accepted by the loader
 - legacy flat grants stored in SQLite are migrated to the new schema on startup
@@ -335,7 +337,7 @@ Internal policy is not defined in Okta groups or Entra directory roles. Instead:
 2. projection rules translate that state into provider targets
 3. connectors reconcile those provider targets outward
 
-The current repo models provider projection through group membership because it is simple, auditable, and testable with fake clients. The design is intended to support richer provider-specific targets later without moving provider semantics into the core domain model.
+The current repo models provider projection through group membership because it is simple, auditable, and testable with fake clients. Provider-specific target details stay in the connector and projection layers instead of leaking into the core authorization model.
 
 ## Web client
 
@@ -387,7 +389,7 @@ Implementation notes:
 ## Limitations
 
 - Okta and Entra connectors use in-memory fake clients rather than live APIs
-- sync is polling-style only; webhook handling is not production complete
+- sync is polling-style only; webhook handling is not implemented
 - provider action retry is durable and auditable, but it is still processed inline during sync runs rather than by a separate worker
 - relationship policy is intentionally pragmatic and currently focused on common admin patterns
 - provider projection currently targets group membership only
@@ -398,13 +400,15 @@ Implementation notes:
 
 ## Data model
 
-The SQLite database contains three operational concerns:
+The SQLite store persists more than the original lifecycle-demo schema. Current persisted areas include:
 
-- `users`: current lifecycle state for each identity
-- `provisioned_access`: currently active access in the mock SaaS estate, including `resource_type`, `resource_id`, `permission`, `source`, and `attributes_json`
-- `audit_events`: append-only audit evidence for identity and access changes
+- canonical users and active grants
+- append-only audit events
+- external identity links and field-source metadata
+- canonical groups, org units, resources, and relationship tuples
+- sync state, drift records, provider projection bindings, and provider action outbox records
 
-Audit events are protected by SQLite triggers that reject updates and deletes. A hash chain provides tamper-evident verification for portfolio demos.
+Audit events are protected by SQLite triggers that reject updates and deletes. A hash chain provides tamper-evident verification for local audit review.
 
 Schema migration behavior:
 
@@ -414,7 +418,7 @@ Schema migration behavior:
 
 ## Tradeoffs
 
-- SQLite is single-node and file-backed, which is enough for a portfolio demo but not a multi-operator production control plane
+- SQLite is single-node and file-backed, which is fine for this local simulator but not a multi-operator production control plane
 - Break-glass expiry is triggered by the CLI command instead of a background scheduler to keep runtime dependencies minimal
 - The mock provisioning layer simulates SaaS targets in SQLite instead of calling external APIs, which keeps the project deterministic and safe to publish
 - The web UI uses Flask for maintainable routing and templating, which introduces one extra dependency but keeps the UI layer clear and testable
@@ -430,7 +434,7 @@ Schema migration behavior:
 ## Performance considerations
 
 - Role reconciliation uses set comparisons for predictable access diffing
-- SQLite primary keys keep the common lookup paths simple and fast for small to medium demo datasets
+- SQLite primary keys keep the common lookup paths simple and fast for small to medium local datasets
 - Per-thread SQLite connections avoid cross-thread contention errors in the web UI while keeping the storage layer simple
 - Hash-chain verification is linear in audit event count, which is acceptable for a local evidence log
 
@@ -439,7 +443,7 @@ Schema migration behavior:
 Run the full test suite:
 
 ```bash
-pytest
+.venv/bin/pytest
 ```
 
 Coverage includes:
@@ -457,10 +461,3 @@ Coverage includes:
 - audit immutability and chain verification
 - web UI route and scoped break-glass form behavior for GitHub repositories, Jira projects, and Okta applications
 - versioned JSON API coverage for users, groups, permissions, compare, sync, audit, and structured error handling
-
-## Future improvements
-
-- add a scheduler or queue worker for automatic expiry processing
-- add approval workflows and ticket references for privileged access
-- add CSV or HRIS import adapters
-- add migration tooling and versioned schema upgrades

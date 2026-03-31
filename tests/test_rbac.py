@@ -63,7 +63,7 @@ def test_break_glass_validation_rejects_unsupported_access(config_dir):
     except DomainValidationError as exc:
         assert "not allowed by policy" in str(exc)
     else:
-        raise AssertionError("Expected break-glass validation to reject non-approved entitlements.")
+        raise AssertionError("Expected break-glass validation to reject non-approved permissions.")
 
 
 def test_scoped_validation_rejects_invalid_resource_identifier(config_dir):

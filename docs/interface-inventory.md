@@ -26,7 +26,7 @@ The CLI is bootstrapped through `build_service(...)`, which initializes the SQLi
 Global flags available on the root parser and subcommands:
 
 - `--db-path`: SQLite database path
-- `--config-dir`: configuration directory
+- `--config-dir`: configuration directory containing `apps.yaml`, `roles.yaml`, `policies.yaml`, and optional `iam.yaml`
 
 ### HTTP routes
 
@@ -68,7 +68,7 @@ The current command inventory in `cli.py` is:
 
 Unless noted otherwise, these routes are intended for browser-driven local operator workflows rather than machine-to-machine integrations.
 
-### Overview and dashboard routes
+### Overview and retained compatibility routes
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |

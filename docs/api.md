@@ -2,7 +2,7 @@
 
 ## Purpose and scope
 
-This repository now exposes a versioned JSON REST API beside the existing CLI and server-rendered Flask UI.
+This repository exposes a versioned JSON REST API beside the existing CLI and server-rendered Flask UI.
 
 The API exists to provide a clean programmatic control-plane interface for the same IAM workflows already implemented in the application service:
 
@@ -187,7 +187,7 @@ Notes:
 
 - The CLI remains available for local scripted flows and demos.
 - The Flask UI remains the browser-oriented operator console.
-- `/api/v1` is the formal programmatic HTTP surface for the implemented JSON API.
+- `/api/v1` is the supported JSON HTTP surface implemented in this repo.
 - All three interfaces rely on the same `IdentityLifecycleService`.
 
 ## What is exposed programmatically vs. still UI-only
@@ -204,7 +204,7 @@ Exposed under `/api/v1`:
 
 Still UI-only in this repository:
 
-- server-rendered dashboard pages
+- server-rendered overview, detail, and operator-console pages
 - break-glass grant creation
 - break-glass expiry processing
 - org-unit create and edit flows

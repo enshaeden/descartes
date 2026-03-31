@@ -6,7 +6,7 @@ info:
     Versioned JSON API for the IAM control-plane functionality implemented in
     identity-lifecycle-lab. This specification covers only the /api/v1 routes.
 servers:
-  - url: /api/v1
+  - url: /
 tags:
   - name: users
   - name: groups

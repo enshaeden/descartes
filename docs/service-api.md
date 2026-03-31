@@ -14,7 +14,7 @@ Important scope notes:
 
 - Method return values are internal Python dict/list payloads consumed by templates and serialized by the CLI.
 - Method shapes are useful for contributors, but they are not versioned external contracts.
-- A future REST API should be designed deliberately rather than exposing these methods one-for-one.
+- The `/api/v1` routes are documented separately and intentionally expose only part of this method surface.
 
 ## Service overview
 
@@ -504,10 +504,10 @@ These methods are also part of the operator-facing internal API because the curr
 
 - The CLI exposes only a subset of the service API and serializes results as JSON.
 - The Web UI exercises a broader set of read and mutation methods, especially for groups, org units, permissions, compare workflows, and sync operations.
-- The service layer is the right place to look when documenting current behavior or planning a future external API, because the route handlers in `web.py` are intentionally thin.
+- The service layer is the right place to look when reconciling current behavior across the CLI, Web UI, and `/api/v1`, because the route handlers in `web.py` are intentionally thin.
 
 ## What this documentation does not claim
 
 - It does not claim that `IdentityLifecycleService` is stable for third-party embedding.
 - It does not claim that method return shapes are frozen.
-- It does not claim that a future HTTP API should mirror these methods one-to-one.
+- It does not claim that `/api/v1` should mirror these methods one-to-one.

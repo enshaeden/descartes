@@ -2,7 +2,7 @@
 
 ## Scope
 
-This project simulates identity lifecycle orchestration for a portfolio setting. It is intentionally designed to demonstrate systems engineering judgment, not to mimic a specific employer environment. The focus is reliability, traceability, modularity, and clear operational behavior.
+This project simulates identity lifecycle orchestration in a local, vendor-neutral setting. The focus is reliability, traceability, modularity, and clear operational behavior.
 
 ## Decision 1: Use clean architecture boundaries
 
@@ -14,7 +14,7 @@ Separate the code into domain, application, and infrastructure layers.
 
 - keeps RBAC and lifecycle rules independent from CLI and storage choices
 - makes the logic easier to test in isolation
-- supports future changes such as replacing SQLite with a service-backed repository
+- keeps the storage implementation isolated from the CLI and web layers
 
 ### Tradeoffs
 
@@ -29,7 +29,7 @@ Provide a server-rendered Flask UI that sits on top of the same application serv
 
 ### Why
 
-- gives the portfolio project a GUI for demos without duplicating business logic
+- gives the repo a browser workflow without duplicating business logic
 - keeps lifecycle rules centralized in the service layer
 - allows route-level regression tests with stable HTML form flows
 
@@ -109,8 +109,7 @@ Okta application access is now the third scoped implementation and exercises a n
 
 ### Why
 
-- keeps the domain model reusable for future services such as Jira, Okta, Google Workspace, and PagerDuty
-- keeps service-specific validation in the catalog/config layer instead of leaking vendor fields into the core domain
+- keeps service-specific validation in the catalog layer instead of the core domain model
 - allows a controlled migration path from flat access to resource-aware access
 - proves the model can support mixed permission shapes within a single service definition
 - proves the model can support different scoped resource kinds across services without further domain changes
@@ -132,7 +131,7 @@ Keep the current `users` table as the canonical lifecycle backbone and extend th
 - preserves continuity with the existing lifecycle and scoped-permission implementation
 - avoids coupling the core model to Okta or Entra schemas
 - gives the service a durable source of truth for reconciliation and audit
-- supports future providers without another domain rewrite
+- keeps canonical state decoupled from current Okta and Entra provider schemas
 
 ### Tradeoffs
 
@@ -280,7 +279,7 @@ Relationship-derived permissions are evaluated into the same scoped grant shape 
 ## Known limitations
 
 - Okta and Entra connectors are fake/in-memory adapters; live API integration is intentionally out of scope for this repo
-- sync is polling-based; webhook processing is only a future extension point
+- sync is polling-based; webhook processing is not implemented
 - no background scheduler for automatic expiry cleanup
 - no standalone migration framework yet because the schema is intentionally small
 - permission hierarchy expansion is not implemented; reconciliation uses exact matches on the full scoped key

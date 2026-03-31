@@ -160,8 +160,6 @@ a {
 
 .page-content,
 .stack,
-.panel-grid,
-.split-grid,
 .page-grid,
 .diff-grid,
 .metrics-grid,
@@ -171,19 +169,12 @@ a {
   gap: 1rem;
 }
 
-.page-grid.two-column,
-.split-grid.two-column {
+.page-grid.two-column {
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.95fr);
 }
 
-.page-grid.equal,
-.split-grid.equal,
-.panel-grid.equal {
+.page-grid.equal {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.panel-grid.three-column {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .metrics-grid {
@@ -390,8 +381,7 @@ tbody tr:hover {
   background: rgba(15, 91, 141, 0.035);
 }
 
-.status-pill,
-.badge {
+.status-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
@@ -401,8 +391,7 @@ tbody tr:hover {
   font-weight: 700;
 }
 
-.status-pill,
-.badge-neutral {
+.status-pill {
   background: rgba(19, 34, 56, 0.08);
   color: var(--text);
 }
@@ -615,11 +604,7 @@ pre {
   }
 
   .page-grid.two-column,
-  .split-grid.two-column,
   .page-grid.equal,
-  .split-grid.equal,
-  .panel-grid.equal,
-  .panel-grid.three-column,
   .form-grid.columns-2,
   .form-grid.columns-3,
   .detail-grid {
