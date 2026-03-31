@@ -77,6 +77,7 @@ def create_app(
             page_title="Identity Lifecycle Dashboard",
             users=users,
             role_definitions=service.list_roles(),
+            sync_status=service.list_sync_status(),
             break_glass_options=service.list_break_glass_options(),
             break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
             audit_events=audit_events,
@@ -150,6 +151,7 @@ def create_app(
             state = service.create_user(
                 user_id=request.form.get("user_id", ""),
                 name=request.form.get("name", ""),
+                email=request.form.get("email") or None,
                 department=request.form.get("department", ""),
                 role=request.form.get("role", ""),
                 manager=request.form.get("manager", ""),
@@ -209,6 +211,27 @@ def create_app(
         log_structured(logger, "web_user_terminated", user_id=user_id)
         return redirect(url_for("user_detail", user_id=user_id))
 
+    @app.post("/users/<user_id>/reactivate")
+    def reactivate_user_route(user_id: str):
+        """Reactivate a user."""
+        try:
+            service.reactivate_user(
+                user_id=user_id,
+                actor=request.form.get("actor", "web.ui"),
+                reason=request.form.get("reason", ""),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="reactivate_user_failed",
+                message=str(exc),
+                redirect_target=url_for("user_detail", user_id=user_id),
+            )
+
+        flash(f"Reactivated {user_id} and reconciled baseline access.", "success")
+        log_structured(logger, "web_user_reactivated", user_id=user_id)
+        return redirect(url_for("user_detail", user_id=user_id))
+
     @app.post("/break-glass")
     def grant_break_glass_route():
         """Grant break-glass access."""
@@ -253,6 +276,46 @@ def create_app(
 
         flash(f"Expired {result['expired_count']} break-glass grants.", "success")
         log_structured(logger, "web_expire_access", expired_count=result["expired_count"])
+        return redirect(url_for("dashboard"))
+
+    @app.post("/sync/provider")
+    def sync_provider_route():
+        """Run provider sync from the dashboard."""
+        provider = request.form.get("provider", "")
+        direction = request.form.get("direction", "both")
+        try:
+            service.sync_provider(
+                provider_id=provider,
+                direction=direction,
+                actor=request.form.get("actor", "web.ui"),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="sync_provider_failed",
+                message=str(exc),
+                redirect_target=url_for("dashboard"),
+            )
+
+        flash(f"Ran {direction} sync for {provider}.", "success")
+        log_structured(logger, "web_sync_provider", provider=provider, direction=direction)
+        return redirect(url_for("dashboard"))
+
+    @app.post("/sync/all")
+    def sync_all_route():
+        """Run sync for all providers."""
+        try:
+            service.sync_all_providers(actor=request.form.get("actor", "web.ui"))
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="sync_all_failed",
+                message=str(exc),
+                redirect_target=url_for("dashboard"),
+            )
+
+        flash("Ran sync for all providers.", "success")
+        log_structured(logger, "web_sync_all_providers")
         return redirect(url_for("dashboard"))
 
     return app

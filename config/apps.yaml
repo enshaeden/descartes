@@ -1,4 +1,24 @@
 applications:
+  control_plane:
+    display_name: Identity Control Plane
+    permission_model:
+      scoped_resources:
+        user:
+          permissions:
+            - approve_access
+            - manage
+        group:
+          permissions:
+            - manage
+            - administer
+        org_unit:
+          permissions:
+            - administer
+            - manage
+        resource:
+          permissions:
+            - manage
+            - administer
   google_workspace:
     display_name: Google Workspace
     permission_model:

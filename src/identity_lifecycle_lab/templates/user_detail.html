@@ -10,6 +10,7 @@
       <dl class="detail-grid">
         <dt>User ID</dt><dd>{{ state.user.user_id }}</dd>
         <dt>Name</dt><dd>{{ state.user.name }}</dd>
+        <dt>Email</dt><dd>{{ state.user.email or "n/a" }}</dd>
         <dt>Department</dt><dd>{{ state.user.department }}</dd>
         <dt>Manager</dt><dd>{{ state.user.manager }}</dd>
         <dt>Role</dt><dd>{{ state.user.role }}</dd>
@@ -66,15 +67,24 @@
 
     <article class="panel">
       <div class="panel-heading">
-        <h2>Terminate User</h2>
-        <p>Run a leaver event and revoke all active access.</p>
+        <h2>Lifecycle Action</h2>
+        <p>Run a leaver or rehire event and reconcile external state.</p>
       </div>
-      <form class="stack-form" method="post" action="{{ url_for('terminate_user_route', user_id=state.user.user_id) }}">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-        <label>Reason<textarea name="reason" required placeholder="employment ended"></textarea></label>
-        <label>Actor<input name="actor" value="web.ui"></label>
-        <button class="danger" type="submit">Terminate User</button>
-      </form>
+      {% if state.user.status == "active" %}
+        <form class="stack-form" method="post" action="{{ url_for('terminate_user_route', user_id=state.user.user_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label>Reason<textarea name="reason" required placeholder="employment ended"></textarea></label>
+          <label>Actor<input name="actor" value="web.ui"></label>
+          <button class="danger" type="submit">Terminate User</button>
+        </form>
+      {% else %}
+        <form class="stack-form" method="post" action="{{ url_for('reactivate_user_route', user_id=state.user.user_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label>Reason<textarea name="reason" required placeholder="rehire approved"></textarea></label>
+          <label>Actor<input name="actor" value="web.ui"></label>
+          <button type="submit">Reactivate User</button>
+        </form>
+      {% endif %}
     </article>
   </section>
 
@@ -128,6 +138,103 @@
           <li>{{ access_label(access) }}</li>
         {% else %}
           <li>No effective access.</li>
+        {% endfor %}
+      </ul>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Linked Identities</h2>
+        <p>Provider accounts attached to this canonical identity.</p>
+      </div>
+      <ul class="compact-list">
+        {% for link in state.linked_identities %}
+          <li>{{ link.provider }}: {{ link.external_id }} ({{ link.status }})</li>
+        {% else %}
+          <li>No linked provider identities.</li>
+        {% endfor %}
+      </ul>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Field Sources</h2>
+        <p>Authoritative source selection for canonical profile fields.</p>
+      </div>
+      <ul class="compact-list">
+        {% for source in state.field_sources %}
+          <li>{{ source.field_name }}: {{ source.source }}{% if source.source_value %} ({{ source.source_value }}){% endif %}</li>
+        {% else %}
+          <li>No field source decisions recorded.</li>
+        {% endfor %}
+      </ul>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Relationships</h2>
+        <p>Canonical relationship tuples anchored on this identity.</p>
+      </div>
+      <ul class="compact-list">
+        {% for relationship in state.relationships %}
+          <li>{{ relationship.relation }} {{ relationship.object_type }} {{ relationship.object_id }}</li>
+        {% else %}
+          <li>No outgoing relationships.</li>
+        {% endfor %}
+      </ul>
+      <ul class="compact-list">
+        {% for relationship in state.inverse_relationships %}
+          <li>{{ relationship.subject_type }} {{ relationship.subject_id }} {{ relationship.relation }} this user</li>
+        {% else %}
+          <li>No incoming relationships.</li>
+        {% endfor %}
+      </ul>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Relationship-Derived Access</h2>
+        <p>Scoped permissions produced by the relationship graph.</p>
+      </div>
+      <ul class="compact-list">
+        {% for access in state.relationship_derived_access %}
+          <li>{{ access_label(access) }} via {{ access.relationship.relation }}</li>
+        {% else %}
+          <li>No relationship-derived access.</li>
+        {% endfor %}
+      </ul>
+    </article>
+  </section>
+
+  <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Projection Bindings</h2>
+        <p>Outbound provider group mappings for this user.</p>
+      </div>
+      <ul class="compact-list">
+        {% for binding in state.projection_bindings %}
+          <li>{{ binding.provider }} {{ binding.target_type }} {{ binding.target_id }}: {{ binding.status }}</li>
+        {% else %}
+          <li>No projection bindings recorded.</li>
+        {% endfor %}
+      </ul>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Drift State</h2>
+        <p>Open or resolved provider drift for this identity.</p>
+      </div>
+      <ul class="compact-list">
+        {% for drift in state.drift_records %}
+          <li>{{ drift.provider }} {{ drift.drift_kind }}: {{ drift.status }}</li>
+        {% else %}
+          <li>No drift records for this identity.</li>
         {% endfor %}
       </ul>
     </article>

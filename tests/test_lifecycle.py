@@ -16,13 +16,17 @@ def test_create_user_provisions_baseline_access_and_logs_audit(service):
     )
 
     state = service.get_user_state("u2001")
-    events = service.show_audit(limit=10)
+    events = service.show_audit(limit=20)
 
     assert state["user"]["status"] == "active"
     assert len(state["active_grants"]) == 4
     assert {grant["source"] for grant in state["active_grants"]} == {"role"}
-    assert len(events) == 5
-    assert {event["event_type"] for event in events} >= {"USER_CREATED", "ACCESS_GRANTED"}
+    assert len(events) >= 5
+    assert {event["event_type"] for event in events} >= {
+        "USER_CREATED",
+        "ACCESS_GRANTED",
+        "PROVIDER_ACTION_RESULT",
+    }
 
 
 def test_change_role_reconciles_added_and_removed_access(service):

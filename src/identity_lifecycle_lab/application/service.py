@@ -1,23 +1,73 @@
-"""Application service orchestrating identity lifecycle events."""
+"""Application service orchestrating identity lifecycle and IAM control-plane events."""
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 
+from identity_lifecycle_lab.application.authorization import AuthorizationEngine
 from identity_lifecycle_lab.domain.exceptions import DomainValidationError, NotFoundError
-from identity_lifecycle_lab.domain.models import AccessSource, PermissionGrant, ProvisionedAccess, UserRecord, UserStatus
+from identity_lifecycle_lab.domain.iam import (
+    CONTROL_PLANE_SOURCE,
+    DesiredProviderUser,
+    DriftRecord,
+    DriftStatus,
+    ExternalIdentityLink,
+    ExternalIdentityStatus,
+    GroupMembership,
+    GroupMemberType,
+    GroupRecord,
+    IamConfig,
+    InboundGroupMapping,
+    OrgUnitRecord,
+    PrincipalType,
+    ProjectionRule,
+    ProjectionTargetType,
+    ProviderId,
+    ProviderProjectionBinding,
+    RelationshipTuple,
+    ResourceRecord,
+    SyncDirection,
+    SyncRunStatus,
+    SyncState,
+)
+from identity_lifecycle_lab.domain.models import (
+    AccessSource,
+    PermissionGrant,
+    ProvisionedAccess,
+    UserRecord,
+    UserStatus,
+)
 from identity_lifecycle_lab.domain.rbac import RbacCatalog
 from identity_lifecycle_lab.logging_utils import log_structured
 
 
 class IdentityLifecycleService:
-    """Coordinate identity lifecycle changes across policy, state, and audit systems."""
+    """Coordinate lifecycle, reconciliation, sync, and authorization changes."""
 
-    def __init__(self, catalog: RbacCatalog, store: object, provisioner: object) -> None:
+    def __init__(
+        self,
+        catalog: RbacCatalog,
+        store: object,
+        provisioner: object,
+        *,
+        iam_config: IamConfig | None = None,
+        connectors: dict[ProviderId, object] | None = None,
+    ) -> None:
         self.catalog = catalog
         self.store = store
         self.provisioner = provisioner
+        self.iam_config = iam_config or IamConfig(
+            providers={},
+            field_authority={},
+            projection_rules=(),
+            inbound_group_mappings=(),
+            relation_grants=(),
+        )
+        self.connectors = connectors or {}
+        self.authorization = AuthorizationEngine(iam_config=self.iam_config, store=store)
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def initialize(self) -> None:
@@ -32,6 +82,7 @@ class IdentityLifecycleService:
         department: str,
         role: str,
         manager: str,
+        email: str | None = None,
         actor: str = "system",
         occurred_at: datetime | None = None,
     ) -> dict[str, object]:
@@ -45,12 +96,14 @@ class IdentityLifecycleService:
             manager=manager,
         )
         self.catalog.validate_role(normalized["role"])
+        normalized_email = self._normalize_email(email)
         if self.store.get_user(normalized["user_id"]) is not None:
             raise DomainValidationError(f"User '{normalized['user_id']}' already exists.")
 
         user = UserRecord(
             user_id=normalized["user_id"],
             name=normalized["name"],
+            email=normalized_email,
             department=normalized["department"],
             role=normalized["role"],
             manager=normalized["manager"],
@@ -75,6 +128,12 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
 
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason="joiner",
+        )
         log_structured(self.logger, "user_created", user_id=user.user_id, role=user.role, actor=actor)
         return self.get_user_state(user.user_id)
 
@@ -97,6 +156,7 @@ class IdentityLifecycleService:
         updated_user = UserRecord(
             user_id=user.user_id,
             name=user.name,
+            email=user.email,
             department=user.department,
             role=new_role,
             manager=user.manager,
@@ -122,6 +182,12 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
 
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason="mover",
+        )
         log_structured(
             self.logger,
             "role_changed",
@@ -150,6 +216,7 @@ class IdentityLifecycleService:
         terminated_user = UserRecord(
             user_id=user.user_id,
             name=user.name,
+            email=user.email,
             department=user.department,
             role=user.role,
             manager=user.manager,
@@ -177,7 +244,65 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
 
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason=f"leaver:{reason}",
+        )
         log_structured(self.logger, "user_terminated", user_id=user.user_id, actor=actor, reason=reason)
+        return self.get_user_state(user.user_id)
+
+    def reactivate_user(
+        self,
+        *,
+        user_id: str,
+        actor: str = "system",
+        reason: str,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Reactivate a previously terminated user."""
+        timestamp = occurred_at or self._utcnow()
+        reason = self._normalize_required("reason", reason)
+        user = self._require_user(user_id)
+        if user.status == UserStatus.ACTIVE:
+            raise DomainValidationError(f"User '{user.user_id}' is already active.")
+
+        reactivated_user = UserRecord(
+            user_id=user.user_id,
+            name=user.name,
+            email=user.email,
+            department=user.department,
+            role=user.role,
+            manager=user.manager,
+            status=UserStatus.ACTIVE,
+            created_at=user.created_at,
+            updated_at=timestamp,
+            terminated_at=None,
+        )
+
+        with self.store.transaction():
+            self.store.update_user(reactivated_user)
+            self.store.append_audit_event(
+                event_type="USER_REACTIVATED",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={"reason": reason},
+                occurred_at=timestamp,
+            )
+            self._reconcile_role_access(
+                user_id=user.user_id,
+                target_role=user.role,
+                actor=actor,
+                occurred_at=timestamp,
+            )
+
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason=f"rehire:{reason}",
+        )
         return self.get_user_state(user.user_id)
 
     def grant_break_glass(
@@ -232,6 +357,7 @@ class IdentityLifecycleService:
 
         with self.store.transaction():
             self.provisioner.grant_access(grant)
+            self._record_resource_for_grant(grant_permission, occurred_at=timestamp)
             self.store.append_audit_event(
                 event_type="BREAK_GLASS_GRANTED" if existing is None else "BREAK_GLASS_EXTENDED",
                 actor=actor,
@@ -257,6 +383,12 @@ class IdentityLifecycleService:
                     occurred_at=timestamp,
                 )
 
+        self._reconcile_user_to_outbound_providers(
+            user_id=user.user_id,
+            actor=actor,
+            occurred_at=timestamp,
+            reason=f"break_glass:{grant_permission.app_id}",
+        )
         log_structured(
             self.logger,
             "break_glass_granted",
@@ -280,6 +412,7 @@ class IdentityLifecycleService:
         timestamp = occurred_at or self._utcnow()
         expired = self.provisioner.list_expired_break_glass(timestamp)
         expired_count = 0
+        touched_users: set[str] = set()
         with self.store.transaction():
             for grant in expired:
                 self._revoke_access(
@@ -295,23 +428,141 @@ class IdentityLifecycleService:
                     payload={"access": grant.to_permission_grant().to_dict()},
                     occurred_at=timestamp,
                 )
+                touched_users.add(grant.user_id)
                 expired_count += 1
+        for user_id in sorted(touched_users):
+            self._reconcile_user_to_outbound_providers(
+                user_id=user_id,
+                actor=actor,
+                occurred_at=timestamp,
+                reason="break_glass_expired",
+            )
 
         log_structured(self.logger, "expired_access_processed", actor=actor, expired_count=expired_count)
         return {"expired_count": expired_count}
 
+    def sync_provider(
+        self,
+        *,
+        provider_id: str,
+        direction: str = "both",
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Run inbound and/or outbound sync for a provider."""
+        timestamp = occurred_at or self._utcnow()
+        resolved_provider = self._resolve_provider_id(provider_id)
+        summary: dict[str, object] = {"provider": resolved_provider.value}
+        if direction not in {"inbound", "outbound", "both"}:
+            raise DomainValidationError("direction must be inbound, outbound, or both.")
+        if direction in {"inbound", "both"}:
+            summary["inbound"] = self._sync_provider_inbound(
+                provider_id=resolved_provider,
+                actor=actor,
+                occurred_at=timestamp,
+            )
+        if direction in {"outbound", "both"}:
+            summary["outbound"] = self._sync_provider_outbound(
+                provider_id=resolved_provider,
+                actor=actor,
+                occurred_at=timestamp,
+            )
+        return summary
+
+    def sync_all_providers(
+        self,
+        *,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Run sync for every enabled provider connector."""
+        timestamp = occurred_at or self._utcnow()
+        results = [
+            self.sync_provider(
+                provider_id=provider_id.value,
+                actor=actor,
+                occurred_at=timestamp,
+            )
+            for provider_id in sorted(self.connectors.keys(), key=lambda item: item.value)
+        ]
+        return {"providers": results}
+
+    def list_sync_status(self) -> dict[str, object]:
+        """Return connector health, sync state, and drift summaries."""
+        return {
+            "connector_health": self.list_connector_health(),
+            "sync_states": [state.to_dict() for state in self.store.list_sync_states()],
+            "open_drift_count": sum(
+                1 for record in self.store.list_drift_records() if record.status == DriftStatus.OPEN
+            ),
+        }
+
+    def list_connector_health(self) -> list[dict[str, object]]:
+        """Return connector health for enabled providers."""
+        return [
+            connector.health_check()
+            for _, connector in sorted(self.connectors.items(), key=lambda item: item[0].value)
+        ]
+
     def get_user_state(self, user_id: str) -> dict[str, object]:
-        """Return the user, active grants, and effective access."""
+        """Return the user, active grants, effective access, and canonical identity state."""
         user = self._require_user(user_id)
         grants = sorted(self.provisioner.list_access(user.user_id), key=self._provisioned_access_sort_key)
+        relationship_derived = sorted(
+            self.authorization.relationship_derived_access(user.user_id),
+            key=lambda item: self._permission_sort_key(
+                PermissionGrant(
+                    app_id=str(item["app"]),
+                    resource_type=item["resource_type"],
+                    resource_id=item["resource_id"],
+                    permission=str(item["permission"]),
+                )
+            ),
+        )
         effective = sorted(
-            {grant.to_permission_grant() for grant in grants},
+            {
+                grant.to_permission_grant() for grant in grants
+            }
+            | {
+                PermissionGrant(
+                    app_id=str(item["app"]),
+                    resource_type=item["resource_type"],
+                    resource_id=item["resource_id"],
+                    permission=str(item["permission"]),
+                )
+                for item in relationship_derived
+            },
             key=self._permission_sort_key,
         )
+        memberships = self.store.list_group_memberships(member_id=user.user_id)
+        relationships = self.store.list_relationships(subject_id=user.user_id)
+        inverse_relationships = self.store.list_relationships(object_id=user.user_id)
+        linked_identities = self.store.list_external_identity_links(user_id=user.user_id)
+        linked_provider_ids = {link.provider_id.value for link in linked_identities}
+        projection_bindings = self.store.list_projection_bindings(user_id=user.user_id)
+        drift_records = [
+            record.to_dict()
+            for record in self.store.list_drift_records()
+            if record.entity_id == user.user_id
+            or any(binding.target_id == record.entity_id for binding in projection_bindings)
+        ]
         return {
             "user": user.to_dict(),
             "active_grants": [grant.to_dict() for grant in grants],
             "effective_access": [permission.to_dict() for permission in effective],
+            "relationship_derived_access": relationship_derived,
+            "linked_identities": [link.to_dict() for link in linked_identities],
+            "field_sources": self.store.list_user_field_sources(user.user_id),
+            "group_memberships": [membership.to_dict() for membership in memberships],
+            "relationships": [relationship.to_dict() for relationship in relationships],
+            "inverse_relationships": [relationship.to_dict() for relationship in inverse_relationships],
+            "drift_records": drift_records,
+            "projection_bindings": [binding.to_dict() for binding in projection_bindings],
+            "sync_states": [
+                state.to_dict()
+                for state in self.store.list_sync_states()
+                if state.provider_id.value in linked_provider_ids
+            ],
         }
 
     def list_users(self) -> list[dict[str, str | None]]:
@@ -352,6 +603,929 @@ class IdentityLifecycleService:
         """Verify the append-only audit chain."""
         result = self.store.verify_audit_chain()
         return {"audit_chain_valid": result}
+
+    def _sync_provider_inbound(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+    ) -> dict[str, object]:
+        connector = self._require_connector(provider_id)
+        config = self.iam_config.providers.get(provider_id)
+        if config is None or not config.inbound_enabled:
+            raise DomainValidationError(f"Inbound sync is not enabled for provider '{provider_id.value}'.")
+        run_id = self._sync_run_id(provider_id, SyncDirection.INBOUND, occurred_at)
+        self._record_sync_state(
+            provider_id=provider_id,
+            direction=SyncDirection.INBOUND,
+            status=SyncRunStatus.RUNNING,
+            occurred_at=occurred_at,
+            run_id=run_id,
+            last_error=None,
+            details={"actor": actor},
+        )
+        self.store.append_audit_event(
+            event_type="SYNC_RUN_STARTED",
+            actor=actor,
+            subject_id=provider_id.value,
+            payload={"provider": provider_id.value, "direction": SyncDirection.INBOUND.value, "run_id": run_id},
+            occurred_at=occurred_at,
+        )
+        try:
+            user_snapshots = connector.fetch_users()
+            group_snapshots = connector.fetch_groups()
+            membership_snapshots = connector.fetch_group_memberships()
+            external_user_map: dict[str, str] = {}
+            for snapshot in user_snapshots:
+                user = self._find_or_create_user_from_snapshot(snapshot=snapshot, actor=actor, occurred_at=occurred_at)
+                link = ExternalIdentityLink(
+                    user_id=user.user_id,
+                    provider_id=provider_id,
+                    external_id=snapshot.external_id,
+                    external_username=snapshot.username,
+                    email=snapshot.email.lower() if snapshot.email else None,
+                    status=self._external_status(snapshot.status),
+                    last_synced_at=occurred_at,
+                    last_profile_hash=snapshot.profile_hash(),
+                    last_outbound_hash=self.store.get_external_identity_link(
+                        user_id=user.user_id,
+                        provider_id=provider_id,
+                    ).last_outbound_hash
+                    if self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+                    else None,
+                    metadata=self._snapshot_metadata(snapshot),
+                )
+                with self.store.transaction():
+                    self.store.upsert_external_identity_link(link)
+                external_user_map[snapshot.external_id] = user.user_id
+
+            relationships: list[RelationshipTuple] = []
+            for snapshot in user_snapshots:
+                user_id = external_user_map[snapshot.external_id]
+                user = self._require_user(user_id)
+                updated_user, merge_decisions = self._merge_user_from_authority(
+                    user=user,
+                    occurred_at=occurred_at,
+                )
+                with self.store.transaction():
+                    if updated_user != user:
+                        self.store.update_user(updated_user)
+                    if merge_decisions:
+                        self.store.append_audit_event(
+                            event_type="IDENTITY_FIELDS_MERGED",
+                            actor=actor,
+                            subject_id=user_id,
+                            payload={
+                                "provider": provider_id.value,
+                                "decisions": merge_decisions,
+                            },
+                            occurred_at=occurred_at,
+                        )
+                relationships.extend(
+                    self._provider_relationships_from_snapshot(
+                        snapshot=snapshot,
+                        canonical_user_id=user_id,
+                        provider_id=provider_id,
+                        external_user_map=external_user_map,
+                        occurred_at=occurred_at,
+                    )
+                )
+
+            group_memberships = self._provider_group_memberships(
+                provider_id=provider_id,
+                group_snapshots=group_snapshots,
+                membership_snapshots=membership_snapshots,
+                external_user_map=external_user_map,
+                occurred_at=occurred_at,
+            )
+
+            source = f"provider_sync:{provider_id.value}"
+            with self.store.transaction():
+                self.store.replace_relationships_for_source(
+                    source=source,
+                    provider_id=provider_id,
+                    relationships=relationships,
+                )
+                self.store.replace_group_memberships_for_source(
+                    source=source,
+                    provider_id=provider_id,
+                    memberships=group_memberships,
+                )
+            self._recalculate_provider_drift(provider_id=provider_id, occurred_at=occurred_at)
+            self._record_sync_state(
+                provider_id=provider_id,
+                direction=SyncDirection.INBOUND,
+                status=SyncRunStatus.SUCCESS,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                last_error=None,
+                details={
+                    "users": str(len(user_snapshots)),
+                    "groups": str(len(group_snapshots)),
+                    "memberships": str(len(group_memberships)),
+                },
+            )
+            self.store.append_audit_event(
+                event_type="SYNC_RUN_COMPLETED",
+                actor=actor,
+                subject_id=provider_id.value,
+                payload={
+                    "provider": provider_id.value,
+                    "direction": SyncDirection.INBOUND.value,
+                    "run_id": run_id,
+                    "users": len(user_snapshots),
+                    "groups": len(group_snapshots),
+                    "memberships": len(group_memberships),
+                },
+                occurred_at=occurred_at,
+            )
+            return {
+                "status": "success",
+                "run_id": run_id,
+                "users": len(user_snapshots),
+                "groups": len(group_snapshots),
+                "memberships": len(group_memberships),
+            }
+        except Exception as exc:
+            self._record_sync_state(
+                provider_id=provider_id,
+                direction=SyncDirection.INBOUND,
+                status=SyncRunStatus.FAILED,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                last_error=str(exc),
+                details={"actor": actor},
+            )
+            self.store.append_audit_event(
+                event_type="SYNC_RUN_FAILED",
+                actor=actor,
+                subject_id=provider_id.value,
+                payload={
+                    "provider": provider_id.value,
+                    "direction": SyncDirection.INBOUND.value,
+                    "run_id": run_id,
+                    "error": str(exc),
+                },
+                occurred_at=occurred_at,
+            )
+            raise
+
+    def _sync_provider_outbound(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+        user_ids: set[str] | None = None,
+    ) -> dict[str, object]:
+        connector = self._require_connector(provider_id)
+        config = self.iam_config.providers.get(provider_id)
+        if config is None or not config.outbound_enabled:
+            raise DomainValidationError(f"Outbound sync is not enabled for provider '{provider_id.value}'.")
+        run_id = self._sync_run_id(provider_id, SyncDirection.OUTBOUND, occurred_at)
+        self._record_sync_state(
+            provider_id=provider_id,
+            direction=SyncDirection.OUTBOUND,
+            status=SyncRunStatus.RUNNING,
+            occurred_at=occurred_at,
+            run_id=run_id,
+            last_error=None,
+            details={"actor": actor},
+        )
+        self.store.append_audit_event(
+            event_type="SYNC_RUN_STARTED",
+            actor=actor,
+            subject_id=provider_id.value,
+            payload={"provider": provider_id.value, "direction": SyncDirection.OUTBOUND.value, "run_id": run_id},
+            occurred_at=occurred_at,
+        )
+        try:
+            target_users = self.store.list_users()
+            if user_ids is not None:
+                target_users = [user for user in target_users if user.user_id in user_ids]
+            reconciled_users = 0
+            matched_bindings: list[ProviderProjectionBinding] = []
+            desired_group_memberships: dict[str, set[str]] = {}
+            for user in target_users:
+                result = self._reconcile_provider_user(
+                    provider_id=provider_id,
+                    user=user,
+                    actor=actor,
+                    occurred_at=occurred_at,
+                    run_id=run_id,
+                )
+                if result is None:
+                    continue
+                reconciled_users += 1
+                external_id = result["external_id"]
+                if external_id is None or user.status != UserStatus.ACTIVE:
+                    continue
+                for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider_id):
+                    desired_group_memberships.setdefault(rule.target_id, set()).add(external_id)
+                    matched_bindings.append(
+                        ProviderProjectionBinding(
+                            provider_id=provider_id,
+                            user_id=user.user_id,
+                            target_type=ProjectionTargetType.GROUP,
+                            target_id=rule.target_id,
+                            binding_key=rule.rule_id,
+                            desired_hash=self._hash_values([external_id]),
+                            observed_hash=None,
+                            status="pending",
+                            last_reconciled_at=None,
+                            last_correlation_id=run_id,
+                        )
+                    )
+
+            for group_external_id, desired_member_external_ids in sorted(desired_group_memberships.items()):
+                result = connector.reconcile_group_memberships(
+                    group_external_id=group_external_id,
+                    desired_member_external_ids=desired_member_external_ids,
+                    correlation_id=run_id,
+                )
+                self.store.append_audit_event(
+                    event_type="PROVIDER_GROUP_RECONCILED",
+                    actor=actor,
+                    subject_id=group_external_id,
+                    payload={
+                        "provider": provider_id.value,
+                        "result": result.to_dict(),
+                    },
+                    occurred_at=occurred_at,
+                )
+            for binding in matched_bindings:
+                observed_member_ids = connector.list_group_members(binding.target_id)
+                observed_hash = self._hash_values(
+                    [binding.user_id] if observed_member_ids else []
+                )
+                self.store.upsert_projection_binding(
+                    ProviderProjectionBinding(
+                        provider_id=binding.provider_id,
+                        user_id=binding.user_id,
+                        target_type=binding.target_type,
+                        target_id=binding.target_id,
+                        binding_key=binding.binding_key,
+                        desired_hash=binding.desired_hash,
+                        observed_hash=observed_hash,
+                        status="in_sync",
+                        last_reconciled_at=occurred_at,
+                        last_correlation_id=run_id,
+                    )
+                )
+            self._recalculate_provider_drift(provider_id=provider_id, occurred_at=occurred_at)
+            self._record_sync_state(
+                provider_id=provider_id,
+                direction=SyncDirection.OUTBOUND,
+                status=SyncRunStatus.SUCCESS,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                last_error=None,
+                details={
+                    "users": str(reconciled_users),
+                    "projected_groups": str(len(desired_group_memberships)),
+                },
+            )
+            self.store.append_audit_event(
+                event_type="SYNC_RUN_COMPLETED",
+                actor=actor,
+                subject_id=provider_id.value,
+                payload={
+                    "provider": provider_id.value,
+                    "direction": SyncDirection.OUTBOUND.value,
+                    "run_id": run_id,
+                    "users": reconciled_users,
+                    "projected_groups": len(desired_group_memberships),
+                },
+                occurred_at=occurred_at,
+            )
+            return {
+                "status": "success",
+                "run_id": run_id,
+                "users": reconciled_users,
+                "projected_groups": len(desired_group_memberships),
+            }
+        except Exception as exc:
+            self._record_sync_state(
+                provider_id=provider_id,
+                direction=SyncDirection.OUTBOUND,
+                status=SyncRunStatus.FAILED,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                last_error=str(exc),
+                details={"actor": actor},
+            )
+            self.store.append_audit_event(
+                event_type="SYNC_RUN_FAILED",
+                actor=actor,
+                subject_id=provider_id.value,
+                payload={
+                    "provider": provider_id.value,
+                    "direction": SyncDirection.OUTBOUND.value,
+                    "run_id": run_id,
+                    "error": str(exc),
+                },
+                occurred_at=occurred_at,
+            )
+            raise
+
+    def _reconcile_provider_user(
+        self,
+        *,
+        provider_id: ProviderId,
+        user: UserRecord,
+        actor: str,
+        occurred_at: datetime,
+        run_id: str,
+    ) -> dict[str, str | None] | None:
+        connector = self._require_connector(provider_id)
+        config = self.iam_config.providers[provider_id]
+        link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+        if user.status == UserStatus.TERMINATED:
+            if link is None:
+                return None
+            result = connector.deactivate_user(
+                external_id=link.external_id,
+                correlation_id=run_id,
+                reason="canonical lifecycle terminated",
+            )
+            self.store.append_audit_event(
+                event_type="PROVIDER_ACTION_RESULT",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={
+                    "provider": provider_id.value,
+                    "requested_action": "deactivate_user",
+                    "result": result.to_dict(),
+                },
+                occurred_at=occurred_at,
+            )
+            if result.success:
+                self.store.upsert_external_identity_link(
+                    ExternalIdentityLink(
+                        user_id=user.user_id,
+                        provider_id=provider_id,
+                        external_id=link.external_id,
+                        external_username=link.external_username,
+                        email=link.email,
+                        status=ExternalIdentityStatus.INACTIVE,
+                        last_synced_at=occurred_at,
+                        last_profile_hash=link.last_profile_hash,
+                        last_outbound_hash=link.last_outbound_hash,
+                        metadata=link.metadata,
+                    )
+                )
+            return {"external_id": link.external_id}
+
+        desired = self._build_desired_provider_user(user=user, provider_id=provider_id)
+        if link is None and not config.auto_create_users:
+            return None
+        if link is not None and link.status == ExternalIdentityStatus.INACTIVE:
+            reactivation = connector.reactivate_user(
+                external_id=link.external_id,
+                correlation_id=run_id,
+                reason="canonical lifecycle active",
+            )
+            self.store.append_audit_event(
+                event_type="PROVIDER_ACTION_RESULT",
+                actor=actor,
+                subject_id=user.user_id,
+                payload={
+                    "provider": provider_id.value,
+                    "requested_action": "reactivate_user",
+                    "result": reactivation.to_dict(),
+                },
+                occurred_at=occurred_at,
+            )
+        result = connector.upsert_user(desired, correlation_id=run_id)
+        self.store.append_audit_event(
+            event_type="PROVIDER_ACTION_RESULT",
+            actor=actor,
+            subject_id=user.user_id,
+            payload={
+                "provider": provider_id.value,
+                "requested_action": "upsert_user",
+                "result": result.to_dict(),
+            },
+            occurred_at=occurred_at,
+        )
+        if not result.success or result.external_id is None:
+            return {"external_id": link.external_id if link else None}
+        self.store.upsert_external_identity_link(
+            ExternalIdentityLink(
+                user_id=user.user_id,
+                provider_id=provider_id,
+                external_id=result.external_id,
+                external_username=desired.username,
+                email=desired.email,
+                status=ExternalIdentityStatus.ACTIVE,
+                last_synced_at=occurred_at,
+                last_profile_hash=link.last_profile_hash if link else None,
+                last_outbound_hash=desired.desired_hash(),
+                metadata=self._desired_metadata(desired),
+            )
+        )
+        return {"external_id": result.external_id}
+
+    def _reconcile_user_to_outbound_providers(
+        self,
+        *,
+        user_id: str,
+        actor: str,
+        occurred_at: datetime,
+        reason: str,
+    ) -> None:
+        if not self.connectors:
+            return
+        for provider_id, config in sorted(self.iam_config.providers.items(), key=lambda item: item[0].value):
+            if not config.enabled or not config.outbound_enabled or provider_id not in self.connectors:
+                continue
+            self._sync_provider_outbound(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                user_ids={user_id},
+            )
+            log_structured(
+                self.logger,
+                "provider_reconciled",
+                user_id=user_id,
+                provider=provider_id.value,
+                reason=reason,
+                actor=actor,
+            )
+
+    def _recalculate_provider_drift(self, *, provider_id: ProviderId, occurred_at: datetime) -> None:
+        connector = self._require_connector(provider_id)
+        active_drift_ids: set[str] = set()
+        observed_user_status = {snapshot.external_id: snapshot.status for snapshot in connector.fetch_users()}
+        desired_group_memberships = self._desired_group_memberships(provider_id)
+        observed_group_memberships: dict[str, set[str]] = {}
+        for membership in connector.fetch_group_memberships():
+            observed_group_memberships.setdefault(membership.group_external_id, set()).add(
+                membership.member_external_id
+            )
+        for group_external_id in sorted(set(desired_group_memberships) | set(observed_group_memberships)):
+            desired = desired_group_memberships.get(group_external_id, set())
+            observed = observed_group_memberships.get(group_external_id, set())
+            if desired == observed:
+                continue
+            drift_id = f"{provider_id.value}:group:{group_external_id}:membership"
+            self.store.upsert_drift_record(
+                DriftRecord(
+                    drift_id=drift_id,
+                    provider_id=provider_id,
+                    entity_type="group",
+                    entity_id=group_external_id,
+                    drift_kind="membership",
+                    status=DriftStatus.OPEN,
+                    detected_at=occurred_at,
+                    updated_at=occurred_at,
+                    desired_state=(("members", ",".join(sorted(desired))),),
+                    observed_state=(("members", ",".join(sorted(observed))),),
+                )
+            )
+            active_drift_ids.add(drift_id)
+        for link in self.store.list_external_identity_links():
+            if link.provider_id != provider_id:
+                continue
+            user = self.store.get_user(link.user_id)
+            if user is None:
+                continue
+            desired_status = "inactive" if user.status == UserStatus.TERMINATED else "active"
+            observed_status = observed_user_status.get(link.external_id)
+            if observed_status is None or observed_status == desired_status:
+                continue
+            drift_id = f"{provider_id.value}:user:{link.external_id}:status"
+            self.store.upsert_drift_record(
+                DriftRecord(
+                    drift_id=drift_id,
+                    provider_id=provider_id,
+                    entity_type="user",
+                    entity_id=user.user_id,
+                    drift_kind="status",
+                    status=DriftStatus.OPEN,
+                    detected_at=occurred_at,
+                    updated_at=occurred_at,
+                    desired_state=(("status", desired_status),),
+                    observed_state=(("status", observed_status),),
+                )
+            )
+            active_drift_ids.add(drift_id)
+        self.store.resolve_drift_records(
+            provider_id=provider_id,
+            active_drift_ids=active_drift_ids,
+            occurred_at=occurred_at,
+        )
+
+    def _find_or_create_user_from_snapshot(
+        self,
+        *,
+        snapshot: object,
+        actor: str,
+        occurred_at: datetime,
+    ) -> UserRecord:
+        existing_user_id = self.store.find_user_id_by_external_identity(
+            provider_id=snapshot.provider_id,
+            external_id=snapshot.external_id,
+        )
+        if existing_user_id:
+            return self._require_user(existing_user_id)
+        if snapshot.email:
+            existing_user = self.store.get_user_by_email(snapshot.email.lower())
+            if existing_user is not None:
+                return existing_user
+        generated_user_id = self._generate_user_id(snapshot.provider_id.value, snapshot.email or snapshot.username)
+        if self.store.get_user(generated_user_id) is not None:
+            generated_user_id = self._generate_user_id(
+                snapshot.provider_id.value,
+                f"{snapshot.email or snapshot.username}-{snapshot.external_id}",
+            )
+        imported_user = UserRecord(
+            user_id=generated_user_id,
+            name=snapshot.display_name or snapshot.username,
+            email=snapshot.email.lower() if snapshot.email else None,
+            department=snapshot.department or "Unassigned",
+            role="external_identity_only",
+            manager="unassigned",
+            status=UserStatus.ACTIVE,
+            created_at=occurred_at,
+            updated_at=occurred_at,
+        )
+        with self.store.transaction():
+            self.store.create_user(imported_user)
+            self.store.append_audit_event(
+                event_type="USER_IMPORTED_FROM_PROVIDER",
+                actor=actor,
+                subject_id=imported_user.user_id,
+                payload={
+                    "provider": snapshot.provider_id.value,
+                    "external_id": snapshot.external_id,
+                    "user": imported_user.to_dict(),
+                },
+                occurred_at=occurred_at,
+            )
+        return imported_user
+
+    def _provider_relationships_from_snapshot(
+        self,
+        *,
+        snapshot: object,
+        canonical_user_id: str,
+        provider_id: ProviderId,
+        external_user_map: dict[str, str],
+        occurred_at: datetime,
+    ) -> list[RelationshipTuple]:
+        relationships: list[RelationshipTuple] = []
+        source = f"provider_sync:{provider_id.value}"
+        if snapshot.org_unit_name:
+            org_unit = self._ensure_org_unit(
+                provider_id=provider_id,
+                name=snapshot.org_unit_name,
+                occurred_at=occurred_at,
+            )
+            relationships.append(
+                RelationshipTuple(
+                    subject_type=PrincipalType.USER,
+                    subject_id=canonical_user_id,
+                    relation="belongs_to_org_unit",
+                    object_type=PrincipalType.ORG_UNIT,
+                    object_id=org_unit.org_unit_id,
+                    source=source,
+                    provider_id=provider_id,
+                    created_at=occurred_at,
+                    updated_at=occurred_at,
+                )
+            )
+        if snapshot.manager_external_id and snapshot.manager_external_id in external_user_map:
+            manager_user_id = external_user_map[snapshot.manager_external_id]
+            relationships.extend(
+                [
+                    RelationshipTuple(
+                        subject_type=PrincipalType.USER,
+                        subject_id=canonical_user_id,
+                        relation="reports_to",
+                        object_type=PrincipalType.USER,
+                        object_id=manager_user_id,
+                        source=source,
+                        provider_id=provider_id,
+                        created_at=occurred_at,
+                        updated_at=occurred_at,
+                    ),
+                    RelationshipTuple(
+                        subject_type=PrincipalType.USER,
+                        subject_id=manager_user_id,
+                        relation="manages",
+                        object_type=PrincipalType.USER,
+                        object_id=canonical_user_id,
+                        source=source,
+                        provider_id=provider_id,
+                        created_at=occurred_at,
+                        updated_at=occurred_at,
+                    ),
+                ]
+            )
+        return relationships
+
+    def _provider_group_memberships(
+        self,
+        *,
+        provider_id: ProviderId,
+        group_snapshots: tuple[object, ...],
+        membership_snapshots: tuple[object, ...],
+        external_user_map: dict[str, str],
+        occurred_at: datetime,
+    ) -> list[GroupMembership]:
+        group_mapping = {
+            snapshot.external_id: self._ensure_canonical_group(
+                provider_id=provider_id,
+                external_id=snapshot.external_id,
+                display_name=snapshot.display_name,
+                description=snapshot.description,
+                occurred_at=occurred_at,
+            ).group_id
+            for snapshot in group_snapshots
+        }
+        memberships: list[GroupMembership] = []
+        source = f"provider_sync:{provider_id.value}"
+        for membership in membership_snapshots:
+            canonical_group_id = group_mapping.get(membership.group_external_id)
+            canonical_user_id = external_user_map.get(membership.member_external_id)
+            if canonical_group_id is None or canonical_user_id is None:
+                continue
+            memberships.append(
+                GroupMembership(
+                    group_id=canonical_group_id,
+                    member_type=GroupMemberType.USER,
+                    member_id=canonical_user_id,
+                    source=source,
+                    provider_id=provider_id,
+                    created_at=occurred_at,
+                    updated_at=occurred_at,
+                )
+            )
+        return memberships
+
+    def _merge_user_from_authority(
+        self,
+        *,
+        user: UserRecord,
+        occurred_at: datetime,
+    ) -> tuple[UserRecord, list[dict[str, object]]]:
+        links = self.store.list_external_identity_links(user_id=user.user_id)
+        provider_profiles = {link.provider_id.value: dict(link.metadata) for link in links}
+        current_fields = {
+            "name": user.name,
+            "department": user.department,
+            "manager": user.manager,
+            "email": user.email,
+            "status": user.status.value,
+        }
+        merged = dict(current_fields)
+        decisions: list[dict[str, object]] = []
+        for field_name, rule in self.iam_config.field_authority.items():
+            selected_source = CONTROL_PLANE_SOURCE
+            selected_value = current_fields.get(field_name)
+            ordered_candidates: list[tuple[str, str]] = []
+            for precedence_rank, source in enumerate(rule.precedence):
+                if source == CONTROL_PLANE_SOURCE:
+                    value = current_fields.get(field_name)
+                else:
+                    value = provider_profiles.get(source, {}).get(field_name)
+                if value is None or not str(value).strip():
+                    continue
+                ordered_candidates.append((source, str(value).strip()))
+                selected_source = source
+                selected_value = str(value).strip()
+                self.store.upsert_user_field_source(
+                    user_id=user.user_id,
+                    field_name=field_name,
+                    source=selected_source,
+                    source_value=selected_value,
+                    observed_at=occurred_at,
+                    precedence_rank=precedence_rank,
+                )
+                break
+            if selected_value is None:
+                continue
+            if field_name == "email":
+                selected_value = selected_value.lower()
+            if field_name == "manager" and selected_source != CONTROL_PLANE_SOURCE:
+                mapped_user_id = self.store.find_user_id_by_external_identity(
+                    provider_id=ProviderId(selected_source),
+                    external_id=selected_value,
+                )
+                if mapped_user_id is not None:
+                    selected_value = mapped_user_id
+            merged[field_name] = selected_value
+            distinct_values = {candidate[1] for candidate in ordered_candidates}
+            if len(distinct_values) > 1:
+                decisions.append(
+                    {
+                        "field": field_name,
+                        "selected_source": selected_source,
+                        "selected_value": selected_value,
+                        "candidates": [
+                            {"source": source, "value": value} for source, value in ordered_candidates
+                        ],
+                    }
+                )
+        updated_user = UserRecord(
+            user_id=user.user_id,
+            name=str(merged["name"]),
+            email=merged.get("email"),
+            department=str(merged["department"]),
+            role=user.role,
+            manager=str(merged["manager"]),
+            status=user.status,
+            created_at=user.created_at,
+            updated_at=occurred_at if merged != current_fields else user.updated_at,
+            terminated_at=user.terminated_at,
+        )
+        return updated_user, decisions
+
+    def _matching_projection_rules_for_user(
+        self,
+        *,
+        user: UserRecord,
+        provider_id: ProviderId,
+    ) -> list[ProjectionRule]:
+        effective_access = self._effective_permission_set(user.user_id)
+        group_ids = self._expanded_group_ids(user.user_id)
+        matches: list[ProjectionRule] = []
+        for rule in self.iam_config.projection_rules:
+            if rule.provider_id != provider_id:
+                continue
+            if rule.source_type.value == "role" and rule.role_id == user.role:
+                matches.append(rule)
+            elif rule.source_type.value == "group" and rule.canonical_group_id in group_ids:
+                matches.append(rule)
+            elif rule.source_type.value == "permission" and rule.permission_grant in effective_access:
+                matches.append(rule)
+        return matches
+
+    def _desired_group_memberships(self, provider_id: ProviderId) -> dict[str, set[str]]:
+        desired: dict[str, set[str]] = {}
+        for user in self.store.list_users():
+            if user.status != UserStatus.ACTIVE:
+                continue
+            link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+            if link is None:
+                continue
+            for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider_id):
+                desired.setdefault(rule.target_id, set()).add(link.external_id)
+        return desired
+
+    def _build_desired_provider_user(self, *, user: UserRecord, provider_id: ProviderId) -> DesiredProviderUser:
+        link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+        metadata = dict(link.metadata) if link else {}
+        manager_external_id = None
+        manager_user = self.store.get_user(user.manager) if user.manager and self.store.get_user(user.manager) else None
+        if manager_user is not None:
+            manager_link = self.store.get_external_identity_link(user_id=manager_user.user_id, provider_id=provider_id)
+            manager_external_id = manager_link.external_id if manager_link else None
+        attributes: list[tuple[str, str]] = []
+        org_unit_relationships = [
+            relationship
+            for relationship in self.store.list_relationships(subject_id=user.user_id)
+            if relationship.relation == "belongs_to_org_unit"
+            and relationship.object_type == PrincipalType.ORG_UNIT
+        ]
+        if org_unit_relationships:
+            org_unit = self.store.get_org_unit(org_unit_relationships[0].object_id)
+            if org_unit is not None:
+                attributes.append(("org_unit", org_unit.name))
+        for field_name, rule in self.iam_config.field_authority.items():
+            if provider_id not in rule.writeback_providers:
+                continue
+            if field_name == "department" and user.department:
+                metadata["department"] = user.department
+            elif field_name == "name" and user.name:
+                metadata["name"] = user.name
+            elif field_name == "email" and user.email:
+                metadata["email"] = user.email
+        username = link.external_username if link and link.external_username else user.email or f"{user.user_id}@local.example"
+        return DesiredProviderUser(
+            user_id=user.user_id,
+            provider_id=provider_id,
+            external_id=link.external_id if link else None,
+            username=username,
+            email=user.email,
+            display_name=user.display_name,
+            department=user.department if provider_id in self.iam_config.field_authority["department"].writeback_providers else metadata.get("department"),
+            manager_external_id=manager_external_id,
+            status="inactive" if user.status == UserStatus.TERMINATED else "active",
+            attributes=tuple(sorted(attributes)),
+        )
+
+    def _effective_permission_set(self, user_id: str) -> set[PermissionGrant]:
+        grants = {grant.to_permission_grant() for grant in self.provisioner.list_access(user_id)}
+        grants.update(
+            PermissionGrant(
+                app_id=str(item["app"]),
+                resource_type=item["resource_type"],
+                resource_id=item["resource_id"],
+                permission=str(item["permission"]),
+            )
+            for item in self.authorization.relationship_derived_access(user_id)
+        )
+        return grants
+
+    def _expanded_group_ids(self, user_id: str) -> set[str]:
+        memberships = self.store.list_group_memberships(member_id=user_id)
+        expanded = {membership.group_id for membership in memberships}
+        changed = True
+        all_memberships = self.store.list_group_memberships()
+        while changed:
+            changed = False
+            for membership in all_memberships:
+                if membership.member_type != GroupMemberType.GROUP:
+                    continue
+                if membership.member_id not in expanded or membership.group_id in expanded:
+                    continue
+                expanded.add(membership.group_id)
+                changed = True
+        return expanded
+
+    def _ensure_canonical_group(
+        self,
+        *,
+        provider_id: ProviderId,
+        external_id: str,
+        display_name: str,
+        description: str | None,
+        occurred_at: datetime,
+    ) -> GroupRecord:
+        mapping = self._inbound_group_mapping(provider_id=provider_id, external_group_id=external_id)
+        if mapping is None:
+            group_id = f"{provider_id.value}:group:{external_id}"
+            group_name = display_name
+            group_description = description
+        else:
+            group_id = mapping.canonical_group_id
+            group_name = mapping.display_name
+            group_description = mapping.description
+        existing = self.store.get_group(group_id)
+        group = GroupRecord(
+            group_id=group_id,
+            name=group_name,
+            description=group_description,
+            source=f"provider_sync:{provider_id.value}",
+            provider_id=provider_id,
+            external_id=external_id,
+            org_unit_id=None,
+            created_at=existing.created_at if existing else occurred_at,
+            updated_at=occurred_at,
+        )
+        self.store.upsert_group(group)
+        return group
+
+    def _ensure_org_unit(self, *, provider_id: ProviderId, name: str, occurred_at: datetime) -> OrgUnitRecord:
+        existing = self.store.find_org_unit_by_name(name)
+        if existing is not None:
+            return existing
+        org_unit = OrgUnitRecord(
+            org_unit_id=self._slugify(name),
+            name=name,
+            parent_org_unit_id=None,
+            source=f"provider_sync:{provider_id.value}",
+            provider_id=provider_id,
+            external_id=None,
+            created_at=occurred_at,
+            updated_at=occurred_at,
+        )
+        self.store.upsert_org_unit(org_unit)
+        return org_unit
+
+    def _record_sync_state(
+        self,
+        *,
+        provider_id: ProviderId,
+        direction: SyncDirection,
+        status: SyncRunStatus,
+        occurred_at: datetime,
+        run_id: str,
+        last_error: str | None,
+        details: dict[str, str],
+    ) -> None:
+        existing = {
+            (state.provider_id, state.direction): state
+            for state in self.store.list_sync_states()
+        }.get((provider_id, direction))
+        self.store.upsert_sync_state(
+            SyncState(
+                provider_id=provider_id,
+                direction=direction,
+                status=status,
+                last_started_at=occurred_at if status == SyncRunStatus.RUNNING else existing.last_started_at if existing else occurred_at,
+                last_completed_at=occurred_at if status != SyncRunStatus.RUNNING else existing.last_completed_at if existing else None,
+                last_success_at=occurred_at if status == SyncRunStatus.SUCCESS else existing.last_success_at if existing else None,
+                cursor=existing.cursor if existing else None,
+                last_error=last_error,
+                run_id=run_id,
+                details=tuple(sorted(details.items())),
+            )
+        )
 
     def _reconcile_role_access(
         self,
@@ -413,6 +1587,7 @@ class IdentityLifecycleService:
             attributes=permission_grant.attributes,
         )
         self.provisioner.grant_access(grant)
+        self._record_resource_for_grant(permission_grant, occurred_at=occurred_at)
         self.store.append_audit_event(
             event_type="ACCESS_GRANTED",
             actor=actor,
@@ -449,6 +1624,23 @@ class IdentityLifecycleService:
             },
             occurred_at=occurred_at,
         )
+
+    def _record_resource_for_grant(self, grant: PermissionGrant, *, occurred_at: datetime) -> None:
+        if grant.resource_type is None or grant.resource_id is None:
+            return
+        canonical_id = self._canonical_resource_id(grant)
+        existing = self.store.get_resource(canonical_id)
+        resource = ResourceRecord(
+            resource_id=canonical_id,
+            resource_type=grant.resource_type,
+            display_name=f"{grant.app_id} {grant.resource_type} {grant.resource_id}",
+            app_id=grant.app_id,
+            external_resource_id=grant.resource_id,
+            org_unit_id=None,
+            created_at=existing.created_at if existing else occurred_at,
+            updated_at=occurred_at,
+        )
+        self.store.upsert_resource(resource)
 
     def _build_permission_grant(
         self,
@@ -493,6 +1685,10 @@ class IdentityLifecycleService:
             return None
         return self._normalize_required(field_name, value)
 
+    def _normalize_email(self, value: str | None) -> str | None:
+        normalized = self._normalize_optional("email", value)
+        return normalized.lower() if normalized else None
+
     def _require_user(self, user_id: str) -> UserRecord:
         user = self.store.get_user(self._normalize_required("user_id", user_id))
         if user is None:
@@ -504,6 +1700,71 @@ class IdentityLifecycleService:
         if user.status != UserStatus.ACTIVE:
             raise DomainValidationError(f"User '{user.user_id}' is not active.")
         return user
+
+    def _resolve_provider_id(self, value: str) -> ProviderId:
+        normalized = self._normalize_required("provider_id", value)
+        try:
+            return ProviderId(normalized)
+        except ValueError as exc:
+            raise DomainValidationError(f"Unsupported provider '{normalized}'.") from exc
+
+    def _require_connector(self, provider_id: ProviderId) -> object:
+        connector = self.connectors.get(provider_id)
+        if connector is None:
+            raise DomainValidationError(f"Provider '{provider_id.value}' is not configured.")
+        return connector
+
+    def _inbound_group_mapping(
+        self,
+        *,
+        provider_id: ProviderId,
+        external_group_id: str,
+    ) -> InboundGroupMapping | None:
+        for mapping in self.iam_config.inbound_group_mappings:
+            if mapping.provider_id == provider_id and mapping.external_group_id == external_group_id:
+                return mapping
+        return None
+
+    def _external_status(self, value: str) -> ExternalIdentityStatus:
+        normalized = value.strip().lower()
+        if normalized == "active":
+            return ExternalIdentityStatus.ACTIVE
+        if normalized in {"inactive", "disabled", "suspended"}:
+            return ExternalIdentityStatus.INACTIVE
+        return ExternalIdentityStatus.UNKNOWN
+
+    def _snapshot_metadata(self, snapshot: object) -> tuple[tuple[str, str], ...]:
+        metadata: list[tuple[str, str]] = [
+            ("username", snapshot.username),
+            ("status", snapshot.status),
+        ]
+        if snapshot.email:
+            metadata.append(("email", snapshot.email.lower()))
+        if snapshot.display_name:
+            metadata.append(("name", snapshot.display_name))
+        if snapshot.department:
+            metadata.append(("department", snapshot.department))
+        if snapshot.manager_external_id:
+            metadata.append(("manager", snapshot.manager_external_id))
+        if snapshot.org_unit_name:
+            metadata.append(("org_unit", snapshot.org_unit_name))
+        return tuple(sorted(metadata))
+
+    def _desired_metadata(self, desired: DesiredProviderUser) -> tuple[tuple[str, str], ...]:
+        metadata: list[tuple[str, str]] = [("username", desired.username), ("status", desired.status)]
+        if desired.email:
+            metadata.append(("email", desired.email))
+        if desired.display_name:
+            metadata.append(("name", desired.display_name))
+        if desired.department:
+            metadata.append(("department", desired.department))
+        if desired.manager_external_id:
+            metadata.append(("manager", desired.manager_external_id))
+        metadata.extend(desired.attributes)
+        return tuple(sorted(metadata))
+
+    def _sync_run_id(self, provider_id: ProviderId, direction: SyncDirection, occurred_at: datetime) -> str:
+        return f"{provider_id.value}:{direction.value}:{occurred_at.isoformat()}"
 
     @staticmethod
     def _permission_sort_key(permission: PermissionGrant) -> tuple[str, str, str, str]:
@@ -523,6 +1784,24 @@ class IdentityLifecycleService:
             grant.permission,
             grant.source.value,
         )
+
+    @staticmethod
+    def _slugify(value: str) -> str:
+        slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+        return slug or "item"
+
+    def _generate_user_id(self, provider_name: str, seed: str) -> str:
+        slug = self._slugify(seed.split("@", 1)[0])
+        return f"{provider_name}-{slug}"
+
+    @staticmethod
+    def _canonical_resource_id(grant: PermissionGrant) -> str:
+        return f"{grant.app_id}:{grant.resource_type}:{grant.resource_id}"
+
+    @staticmethod
+    def _hash_values(values: list[str]) -> str:
+        canonical = "|".join(sorted(values))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _utcnow() -> datetime:

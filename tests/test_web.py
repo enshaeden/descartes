@@ -33,6 +33,8 @@ def test_dashboard_renders(client):
     assert b"Identity Lifecycle Dashboard" in response.data
     assert b"Jira project PLATFORM (administer)" in response.data
     assert b"Okta application privileged-access-console (administer)" in response.data
+    assert b"Connector Status" in response.data
+    assert b"Run Provider Sync" in response.data
 
 
 def test_web_create_user_flow(client, web_app):

@@ -11,7 +11,32 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
-from identity_lifecycle_lab.domain.models import AccessSource, PermissionGrant, ProvisionedAccess, UserRecord, UserStatus
+from identity_lifecycle_lab.domain.iam import (
+    DriftRecord,
+    DriftStatus,
+    ExternalIdentityLink,
+    ExternalIdentityStatus,
+    GroupMembership,
+    GroupMemberType,
+    GroupRecord,
+    OrgUnitRecord,
+    PrincipalType,
+    ProjectionTargetType,
+    ProviderId,
+    ProviderProjectionBinding,
+    RelationshipTuple,
+    ResourceRecord,
+    SyncDirection,
+    SyncRunStatus,
+    SyncState,
+)
+from identity_lifecycle_lab.domain.models import (
+    AccessSource,
+    PermissionGrant,
+    ProvisionedAccess,
+    UserRecord,
+    UserStatus,
+)
 
 
 def _serialize_timestamp(value: datetime | None) -> str | None:
@@ -22,18 +47,18 @@ def _deserialize_timestamp(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def _serialize_attributes(attributes: tuple[tuple[str, str], ...]) -> str | None:
+def _serialize_mapping(attributes: tuple[tuple[str, str], ...]) -> str | None:
     if not attributes:
         return None
     return json.dumps(dict(attributes), sort_keys=True, separators=(",", ":"))
 
 
-def _deserialize_attributes(value: str | None) -> tuple[tuple[str, str], ...]:
+def _deserialize_mapping(value: str | None) -> tuple[tuple[str, str], ...]:
     if value is None:
         return ()
     loaded = json.loads(value)
     if not isinstance(loaded, dict):
-        raise ValueError("attributes_json must decode to an object")
+        raise ValueError("Expected JSON object payload.")
     return tuple(sorted((str(key), str(raw_value)) for key, raw_value in loaded.items()))
 
 
@@ -50,7 +75,7 @@ class SqliteStateStore:
         """Return a SQLite connection scoped to the current thread."""
         connection = getattr(self._local, "connection", None)
         if connection is None:
-            connection = sqlite3.connect(self.database_path, timeout=30)
+            connection = sqlite3.connect(self.database_path, timeout=30, isolation_level=None)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA journal_mode = WAL")
@@ -64,6 +89,7 @@ class SqliteStateStore:
             CREATE TABLE IF NOT EXISTS users (
                 user_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
+                email TEXT,
                 department TEXT NOT NULL,
                 role TEXT NOT NULL,
                 manager TEXT NOT NULL,
@@ -97,7 +123,9 @@ class SqliteStateStore:
             END;
             """
         )
+        self._upgrade_users_table()
         self._initialize_provisioned_access_schema()
+        self._initialize_canonical_iam_schema()
         self.connection.commit()
 
     @contextmanager
@@ -125,12 +153,13 @@ class SqliteStateStore:
         self.connection.execute(
             """
             INSERT INTO users (
-                user_id, name, department, role, manager, status, created_at, updated_at, terminated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                user_id, name, email, department, role, manager, status, created_at, updated_at, terminated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 user.user_id,
                 user.name,
+                user.email,
                 user.department,
                 user.role,
                 user.manager,
@@ -146,11 +175,12 @@ class SqliteStateStore:
         self.connection.execute(
             """
             UPDATE users
-            SET name = ?, department = ?, role = ?, manager = ?, status = ?, updated_at = ?, terminated_at = ?
+            SET name = ?, email = ?, department = ?, role = ?, manager = ?, status = ?, updated_at = ?, terminated_at = ?
             WHERE user_id = ?
             """,
             (
                 user.name,
+                user.email,
                 user.department,
                 user.role,
                 user.manager,
@@ -164,6 +194,14 @@ class SqliteStateStore:
     def get_user(self, user_id: str) -> UserRecord | None:
         """Return a user by identifier."""
         row = self.connection.execute("SELECT * FROM users WHERE user_id = ?", (user_id,)).fetchone()
+        return self._user_from_row(row) if row else None
+
+    def get_user_by_email(self, email: str) -> UserRecord | None:
+        """Return a user matched by email address."""
+        row = self.connection.execute(
+            "SELECT * FROM users WHERE lower(email) = lower(?)",
+            (email,),
+        ).fetchone()
         return self._user_from_row(row) if row else None
 
     def list_users(self) -> list[UserRecord]:
@@ -261,6 +299,881 @@ class SqliteStateStore:
                 return False
             expected_previous_hash = row["event_hash"]
         return True
+
+    def upsert_external_identity_link(self, link: ExternalIdentityLink) -> None:
+        """Create or update an external identity link."""
+        self.connection.execute(
+            """
+            INSERT INTO external_identity_links (
+                user_id,
+                provider_id,
+                external_id,
+                external_username,
+                email,
+                status,
+                last_synced_at,
+                last_profile_hash,
+                last_outbound_hash,
+                metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, provider_id) DO UPDATE SET
+                external_id = excluded.external_id,
+                external_username = excluded.external_username,
+                email = excluded.email,
+                status = excluded.status,
+                last_synced_at = excluded.last_synced_at,
+                last_profile_hash = excluded.last_profile_hash,
+                last_outbound_hash = excluded.last_outbound_hash,
+                metadata_json = excluded.metadata_json
+            """,
+            (
+                link.user_id,
+                link.provider_id.value,
+                link.external_id,
+                link.external_username,
+                link.email,
+                link.status.value,
+                _serialize_timestamp(link.last_synced_at),
+                link.last_profile_hash,
+                link.last_outbound_hash,
+                _serialize_mapping(link.metadata),
+            ),
+        )
+
+    def get_external_identity_link(
+        self,
+        *,
+        user_id: str,
+        provider_id: ProviderId,
+    ) -> ExternalIdentityLink | None:
+        """Return a single external identity link."""
+        row = self.connection.execute(
+            """
+            SELECT * FROM external_identity_links
+            WHERE user_id = ? AND provider_id = ?
+            """,
+            (user_id, provider_id.value),
+        ).fetchone()
+        return self._external_identity_link_from_row(row) if row else None
+
+    def find_user_id_by_external_identity(
+        self,
+        *,
+        provider_id: ProviderId,
+        external_id: str,
+    ) -> str | None:
+        """Return the canonical user ID for a provider identity."""
+        row = self.connection.execute(
+            """
+            SELECT user_id FROM external_identity_links
+            WHERE provider_id = ? AND external_id = ?
+            """,
+            (provider_id.value, external_id),
+        ).fetchone()
+        return str(row["user_id"]) if row else None
+
+    def list_external_identity_links(self, *, user_id: str | None = None) -> list[ExternalIdentityLink]:
+        """Return external identity links."""
+        if user_id is None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM external_identity_links
+                ORDER BY user_id, provider_id
+                """
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM external_identity_links
+                WHERE user_id = ?
+                ORDER BY provider_id
+                """,
+                (user_id,),
+            ).fetchall()
+        return [self._external_identity_link_from_row(row) for row in rows]
+
+    def upsert_user_field_source(
+        self,
+        *,
+        user_id: str,
+        field_name: str,
+        source: str,
+        source_value: str | None,
+        observed_at: datetime,
+        precedence_rank: int,
+    ) -> None:
+        """Persist the authoritative source selected for a user field."""
+        self.connection.execute(
+            """
+            INSERT INTO user_field_sources (
+                user_id,
+                field_name,
+                source,
+                source_value,
+                observed_at,
+                precedence_rank
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, field_name) DO UPDATE SET
+                source = excluded.source,
+                source_value = excluded.source_value,
+                observed_at = excluded.observed_at,
+                precedence_rank = excluded.precedence_rank
+            """,
+            (
+                user_id,
+                field_name,
+                source,
+                source_value,
+                _serialize_timestamp(observed_at),
+                precedence_rank,
+            ),
+        )
+
+    def list_user_field_sources(self, user_id: str) -> list[dict[str, object]]:
+        """Return authoritative source metadata for a user."""
+        rows = self.connection.execute(
+            """
+            SELECT * FROM user_field_sources
+            WHERE user_id = ?
+            ORDER BY field_name
+            """,
+            (user_id,),
+        ).fetchall()
+        return [
+            {
+                "user_id": row["user_id"],
+                "field_name": row["field_name"],
+                "source": row["source"],
+                "source_value": row["source_value"],
+                "observed_at": row["observed_at"],
+                "precedence_rank": row["precedence_rank"],
+            }
+            for row in rows
+        ]
+
+    def upsert_group(self, group: GroupRecord) -> None:
+        """Create or update a canonical group."""
+        self.connection.execute(
+            """
+            INSERT INTO groups (
+                group_id,
+                name,
+                description,
+                source,
+                provider_id,
+                external_id,
+                org_unit_id,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(group_id) DO UPDATE SET
+                name = excluded.name,
+                description = excluded.description,
+                source = excluded.source,
+                provider_id = excluded.provider_id,
+                external_id = excluded.external_id,
+                org_unit_id = excluded.org_unit_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                group.group_id,
+                group.name,
+                group.description,
+                group.source,
+                group.provider_id.value if group.provider_id else None,
+                group.external_id,
+                group.org_unit_id,
+                _serialize_timestamp(group.created_at),
+                _serialize_timestamp(group.updated_at),
+            ),
+        )
+
+    def get_group(self, group_id: str) -> GroupRecord | None:
+        """Return a canonical group."""
+        row = self.connection.execute(
+            "SELECT * FROM groups WHERE group_id = ?",
+            (group_id,),
+        ).fetchone()
+        return self._group_from_row(row) if row else None
+
+    def find_group_by_external_identity(
+        self,
+        *,
+        provider_id: ProviderId,
+        external_id: str,
+    ) -> GroupRecord | None:
+        """Return a canonical group matched from a provider group."""
+        row = self.connection.execute(
+            """
+            SELECT * FROM groups
+            WHERE provider_id = ? AND external_id = ?
+            """,
+            (provider_id.value, external_id),
+        ).fetchone()
+        return self._group_from_row(row) if row else None
+
+    def list_groups(self) -> list[GroupRecord]:
+        """Return all canonical groups."""
+        rows = self.connection.execute(
+            "SELECT * FROM groups ORDER BY group_id"
+        ).fetchall()
+        return [self._group_from_row(row) for row in rows]
+
+    def replace_group_memberships_for_source(
+        self,
+        *,
+        source: str,
+        provider_id: ProviderId | None,
+        memberships: list[GroupMembership],
+    ) -> None:
+        """Replace group memberships for a given source."""
+        if provider_id is None:
+            self.connection.execute(
+                "DELETE FROM group_memberships WHERE source = ? AND provider_id IS NULL",
+                (source,),
+            )
+        else:
+            self.connection.execute(
+                "DELETE FROM group_memberships WHERE source = ? AND provider_id = ?",
+                (source, provider_id.value),
+            )
+        for membership in memberships:
+            self.connection.execute(
+                """
+                INSERT INTO group_memberships (
+                    group_id,
+                    member_type,
+                    member_id,
+                    source,
+                    provider_id,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    membership.group_id,
+                    membership.member_type.value,
+                    membership.member_id,
+                    membership.source,
+                    membership.provider_id.value if membership.provider_id else None,
+                    _serialize_timestamp(membership.created_at),
+                    _serialize_timestamp(membership.updated_at),
+                ),
+            )
+
+    def list_group_memberships(
+        self,
+        *,
+        member_id: str | None = None,
+        group_id: str | None = None,
+    ) -> list[GroupMembership]:
+        """Return group memberships filtered by member or group."""
+        if member_id is not None and group_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM group_memberships
+                WHERE member_id = ? AND group_id = ?
+                ORDER BY group_id, member_type, member_id
+                """,
+                (member_id, group_id),
+            ).fetchall()
+        elif member_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM group_memberships
+                WHERE member_id = ?
+                ORDER BY group_id, member_type
+                """,
+                (member_id,),
+            ).fetchall()
+        elif group_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM group_memberships
+                WHERE group_id = ?
+                ORDER BY member_type, member_id
+                """,
+                (group_id,),
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM group_memberships
+                ORDER BY group_id, member_type, member_id
+                """
+            ).fetchall()
+        return [self._group_membership_from_row(row) for row in rows]
+
+    def upsert_org_unit(self, org_unit: OrgUnitRecord) -> None:
+        """Create or update an organizational unit."""
+        self.connection.execute(
+            """
+            INSERT INTO org_units (
+                org_unit_id,
+                name,
+                parent_org_unit_id,
+                source,
+                provider_id,
+                external_id,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(org_unit_id) DO UPDATE SET
+                name = excluded.name,
+                parent_org_unit_id = excluded.parent_org_unit_id,
+                source = excluded.source,
+                provider_id = excluded.provider_id,
+                external_id = excluded.external_id,
+                updated_at = excluded.updated_at
+            """,
+            (
+                org_unit.org_unit_id,
+                org_unit.name,
+                org_unit.parent_org_unit_id,
+                org_unit.source,
+                org_unit.provider_id.value if org_unit.provider_id else None,
+                org_unit.external_id,
+                _serialize_timestamp(org_unit.created_at),
+                _serialize_timestamp(org_unit.updated_at),
+            ),
+        )
+
+    def get_org_unit(self, org_unit_id: str) -> OrgUnitRecord | None:
+        """Return an org unit."""
+        row = self.connection.execute(
+            "SELECT * FROM org_units WHERE org_unit_id = ?",
+            (org_unit_id,),
+        ).fetchone()
+        return self._org_unit_from_row(row) if row else None
+
+    def find_org_unit_by_name(self, name: str) -> OrgUnitRecord | None:
+        """Return an org unit by case-insensitive name."""
+        row = self.connection.execute(
+            "SELECT * FROM org_units WHERE lower(name) = lower(?)",
+            (name,),
+        ).fetchone()
+        return self._org_unit_from_row(row) if row else None
+
+    def list_org_units(self) -> list[OrgUnitRecord]:
+        """Return all org units."""
+        rows = self.connection.execute(
+            "SELECT * FROM org_units ORDER BY org_unit_id"
+        ).fetchall()
+        return [self._org_unit_from_row(row) for row in rows]
+
+    def upsert_resource(self, resource: ResourceRecord) -> None:
+        """Create or update a canonical resource."""
+        self.connection.execute(
+            """
+            INSERT INTO resources (
+                resource_id,
+                resource_type,
+                display_name,
+                app_id,
+                external_resource_id,
+                org_unit_id,
+                created_at,
+                updated_at,
+                attributes_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(resource_id) DO UPDATE SET
+                resource_type = excluded.resource_type,
+                display_name = excluded.display_name,
+                app_id = excluded.app_id,
+                external_resource_id = excluded.external_resource_id,
+                org_unit_id = excluded.org_unit_id,
+                updated_at = excluded.updated_at,
+                attributes_json = excluded.attributes_json
+            """,
+            (
+                resource.resource_id,
+                resource.resource_type,
+                resource.display_name,
+                resource.app_id,
+                resource.external_resource_id,
+                resource.org_unit_id,
+                _serialize_timestamp(resource.created_at),
+                _serialize_timestamp(resource.updated_at),
+                _serialize_mapping(resource.attributes),
+            ),
+        )
+
+    def get_resource(self, resource_id: str) -> ResourceRecord | None:
+        """Return a canonical resource."""
+        row = self.connection.execute(
+            "SELECT * FROM resources WHERE resource_id = ?",
+            (resource_id,),
+        ).fetchone()
+        return self._resource_from_row(row) if row else None
+
+    def list_resources(self) -> list[ResourceRecord]:
+        """Return all canonical resources."""
+        rows = self.connection.execute(
+            "SELECT * FROM resources ORDER BY resource_id"
+        ).fetchall()
+        return [self._resource_from_row(row) for row in rows]
+
+    def replace_relationships_for_source(
+        self,
+        *,
+        source: str,
+        provider_id: ProviderId | None,
+        relationships: list[RelationshipTuple],
+    ) -> None:
+        """Replace relationship tuples for a source."""
+        if provider_id is None:
+            self.connection.execute(
+                "DELETE FROM relationship_tuples WHERE source = ? AND provider_id IS NULL",
+                (source,),
+            )
+        else:
+            self.connection.execute(
+                "DELETE FROM relationship_tuples WHERE source = ? AND provider_id = ?",
+                (source, provider_id.value),
+            )
+        for relationship in relationships:
+            self.connection.execute(
+                """
+                INSERT INTO relationship_tuples (
+                    subject_type,
+                    subject_id,
+                    relation,
+                    object_type,
+                    object_id,
+                    source,
+                    provider_id,
+                    created_at,
+                    updated_at,
+                    attributes_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    relationship.subject_type.value,
+                    relationship.subject_id,
+                    relationship.relation,
+                    relationship.object_type.value,
+                    relationship.object_id,
+                    relationship.source,
+                    relationship.provider_id.value if relationship.provider_id else None,
+                    _serialize_timestamp(relationship.created_at),
+                    _serialize_timestamp(relationship.updated_at),
+                    _serialize_mapping(relationship.attributes),
+                ),
+            )
+
+    def list_relationships(
+        self,
+        *,
+        subject_id: str | None = None,
+        object_id: str | None = None,
+    ) -> list[RelationshipTuple]:
+        """Return relationship tuples."""
+        if subject_id is not None and object_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM relationship_tuples
+                WHERE subject_id = ? AND object_id = ?
+                ORDER BY relation, object_type, object_id
+                """,
+                (subject_id, object_id),
+            ).fetchall()
+        elif subject_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM relationship_tuples
+                WHERE subject_id = ?
+                ORDER BY relation, object_type, object_id
+                """,
+                (subject_id,),
+            ).fetchall()
+        elif object_id is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM relationship_tuples
+                WHERE object_id = ?
+                ORDER BY subject_type, subject_id, relation
+                """,
+                (object_id,),
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM relationship_tuples
+                ORDER BY subject_type, subject_id, relation, object_type, object_id
+                """
+            ).fetchall()
+        return [self._relationship_from_row(row) for row in rows]
+
+    def upsert_sync_state(self, sync_state: SyncState) -> None:
+        """Create or update provider sync status."""
+        self.connection.execute(
+            """
+            INSERT INTO sync_states (
+                provider_id,
+                direction,
+                status,
+                last_started_at,
+                last_completed_at,
+                last_success_at,
+                cursor,
+                last_error,
+                run_id,
+                details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(provider_id, direction) DO UPDATE SET
+                status = excluded.status,
+                last_started_at = excluded.last_started_at,
+                last_completed_at = excluded.last_completed_at,
+                last_success_at = excluded.last_success_at,
+                cursor = excluded.cursor,
+                last_error = excluded.last_error,
+                run_id = excluded.run_id,
+                details_json = excluded.details_json
+            """,
+            (
+                sync_state.provider_id.value,
+                sync_state.direction.value,
+                sync_state.status.value,
+                _serialize_timestamp(sync_state.last_started_at),
+                _serialize_timestamp(sync_state.last_completed_at),
+                _serialize_timestamp(sync_state.last_success_at),
+                sync_state.cursor,
+                sync_state.last_error,
+                sync_state.run_id,
+                _serialize_mapping(sync_state.details),
+            ),
+        )
+
+    def list_sync_states(self) -> list[SyncState]:
+        """Return provider sync states."""
+        rows = self.connection.execute(
+            """
+            SELECT * FROM sync_states
+            ORDER BY provider_id, direction
+            """
+        ).fetchall()
+        return [self._sync_state_from_row(row) for row in rows]
+
+    def upsert_drift_record(self, record: DriftRecord) -> None:
+        """Create or update a drift record."""
+        self.connection.execute(
+            """
+            INSERT INTO drift_records (
+                drift_id,
+                provider_id,
+                entity_type,
+                entity_id,
+                drift_kind,
+                status,
+                detected_at,
+                updated_at,
+                desired_state_json,
+                observed_state_json,
+                resolution_note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(drift_id) DO UPDATE SET
+                status = excluded.status,
+                updated_at = excluded.updated_at,
+                desired_state_json = excluded.desired_state_json,
+                observed_state_json = excluded.observed_state_json,
+                resolution_note = excluded.resolution_note
+            """,
+            (
+                record.drift_id,
+                record.provider_id.value,
+                record.entity_type,
+                record.entity_id,
+                record.drift_kind,
+                record.status.value,
+                _serialize_timestamp(record.detected_at),
+                _serialize_timestamp(record.updated_at),
+                _serialize_mapping(record.desired_state),
+                _serialize_mapping(record.observed_state),
+                record.resolution_note,
+            ),
+        )
+
+    def resolve_drift_records(
+        self,
+        *,
+        provider_id: ProviderId,
+        active_drift_ids: set[str],
+        occurred_at: datetime,
+    ) -> None:
+        """Resolve open drift records no longer active."""
+        rows = self.connection.execute(
+            """
+            SELECT drift_id FROM drift_records
+            WHERE provider_id = ? AND status = ?
+            """,
+            (provider_id.value, DriftStatus.OPEN.value),
+        ).fetchall()
+        for row in rows:
+            drift_id = str(row["drift_id"])
+            if drift_id in active_drift_ids:
+                continue
+            self.connection.execute(
+                """
+                UPDATE drift_records
+                SET status = ?, updated_at = ?, resolution_note = ?
+                WHERE drift_id = ?
+                """,
+                (
+                    DriftStatus.RESOLVED.value,
+                    occurred_at.isoformat(),
+                    "Resolved by reconciliation.",
+                    drift_id,
+                ),
+            )
+
+    def list_drift_records(
+        self,
+        *,
+        entity_id: str | None = None,
+    ) -> list[DriftRecord]:
+        """Return drift records."""
+        if entity_id is None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM drift_records
+                ORDER BY provider_id, entity_type, entity_id, drift_kind
+                """
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM drift_records
+                WHERE entity_id = ?
+                ORDER BY provider_id, drift_kind
+                """,
+                (entity_id,),
+            ).fetchall()
+        return [self._drift_record_from_row(row) for row in rows]
+
+    def upsert_projection_binding(self, binding: ProviderProjectionBinding) -> None:
+        """Create or update provider projection binding state."""
+        self.connection.execute(
+            """
+            INSERT INTO provider_projection_bindings (
+                provider_id,
+                user_id,
+                target_type,
+                target_id,
+                binding_key,
+                desired_hash,
+                observed_hash,
+                status,
+                last_reconciled_at,
+                last_correlation_id,
+                metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(provider_id, user_id, target_type, target_id, binding_key) DO UPDATE SET
+                desired_hash = excluded.desired_hash,
+                observed_hash = excluded.observed_hash,
+                status = excluded.status,
+                last_reconciled_at = excluded.last_reconciled_at,
+                last_correlation_id = excluded.last_correlation_id,
+                metadata_json = excluded.metadata_json
+            """,
+            (
+                binding.provider_id.value,
+                binding.user_id,
+                binding.target_type.value,
+                binding.target_id,
+                binding.binding_key,
+                binding.desired_hash,
+                binding.observed_hash,
+                binding.status,
+                _serialize_timestamp(binding.last_reconciled_at),
+                binding.last_correlation_id,
+                _serialize_mapping(binding.metadata),
+            ),
+        )
+
+    def list_projection_bindings(
+        self,
+        *,
+        user_id: str | None = None,
+    ) -> list[ProviderProjectionBinding]:
+        """Return projection bindings."""
+        if user_id is None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM provider_projection_bindings
+                ORDER BY provider_id, user_id, target_type, target_id
+                """
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM provider_projection_bindings
+                WHERE user_id = ?
+                ORDER BY provider_id, target_type, target_id
+                """,
+                (user_id,),
+            ).fetchall()
+        return [self._projection_binding_from_row(row) for row in rows]
+
+    def _upgrade_users_table(self) -> None:
+        columns = self._table_columns("users")
+        if "email" not in columns:
+            self.connection.execute("ALTER TABLE users ADD COLUMN email TEXT")
+
+    def _initialize_canonical_iam_schema(self) -> None:
+        self.connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS external_identity_links (
+                user_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),
+                external_id TEXT NOT NULL,
+                external_username TEXT,
+                email TEXT,
+                status TEXT NOT NULL CHECK (status IN ('active', 'inactive', 'unknown')),
+                last_synced_at TEXT,
+                last_profile_hash TEXT,
+                last_outbound_hash TEXT,
+                metadata_json TEXT,
+                PRIMARY KEY (user_id, provider_id),
+                UNIQUE (provider_id, external_id),
+                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS user_field_sources (
+                user_id TEXT NOT NULL,
+                field_name TEXT NOT NULL,
+                source TEXT NOT NULL,
+                source_value TEXT,
+                observed_at TEXT NOT NULL,
+                precedence_rank INTEGER NOT NULL,
+                PRIMARY KEY (user_id, field_name),
+                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS org_units (
+                org_unit_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                parent_org_unit_id TEXT,
+                source TEXT NOT NULL,
+                provider_id TEXT,
+                external_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (parent_org_unit_id) REFERENCES org_units(org_unit_id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS groups (
+                group_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                source TEXT NOT NULL,
+                provider_id TEXT,
+                external_id TEXT,
+                org_unit_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (provider_id, external_id),
+                FOREIGN KEY (org_unit_id) REFERENCES org_units(org_unit_id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS group_memberships (
+                group_id TEXT NOT NULL,
+                member_type TEXT NOT NULL CHECK (member_type IN ('user', 'group')),
+                member_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                provider_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (group_id, member_type, member_id, source),
+                FOREIGN KEY (group_id) REFERENCES groups(group_id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS resources (
+                resource_id TEXT PRIMARY KEY,
+                resource_type TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                app_id TEXT,
+                external_resource_id TEXT,
+                org_unit_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                attributes_json TEXT,
+                FOREIGN KEY (org_unit_id) REFERENCES org_units(org_unit_id) ON DELETE SET NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS relationship_tuples (
+                subject_type TEXT NOT NULL CHECK (subject_type IN ('user', 'group', 'org_unit', 'resource')),
+                subject_id TEXT NOT NULL,
+                relation TEXT NOT NULL,
+                object_type TEXT NOT NULL CHECK (object_type IN ('user', 'group', 'org_unit', 'resource')),
+                object_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                provider_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                attributes_json TEXT,
+                PRIMARY KEY (subject_type, subject_id, relation, object_type, object_id, source)
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_states (
+                provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),
+                direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+                status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'success', 'failed')),
+                last_started_at TEXT,
+                last_completed_at TEXT,
+                last_success_at TEXT,
+                cursor TEXT,
+                last_error TEXT,
+                run_id TEXT,
+                details_json TEXT,
+                PRIMARY KEY (provider_id, direction)
+            );
+
+            CREATE TABLE IF NOT EXISTS drift_records (
+                drift_id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                drift_kind TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('open', 'resolved')),
+                detected_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                desired_state_json TEXT,
+                observed_state_json TEXT,
+                resolution_note TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS provider_projection_bindings (
+                provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),
+                user_id TEXT NOT NULL,
+                target_type TEXT NOT NULL CHECK (target_type IN ('group')),
+                target_id TEXT NOT NULL,
+                binding_key TEXT NOT NULL,
+                desired_hash TEXT NOT NULL,
+                observed_hash TEXT,
+                status TEXT NOT NULL,
+                last_reconciled_at TEXT,
+                last_correlation_id TEXT,
+                metadata_json TEXT,
+                PRIMARY KEY (provider_id, user_id, target_type, target_id, binding_key),
+                FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_external_identity_links_external
+            ON external_identity_links (provider_id, external_id);
+
+            CREATE INDEX IF NOT EXISTS idx_group_memberships_member
+            ON group_memberships (member_type, member_id);
+
+            CREATE INDEX IF NOT EXISTS idx_relationship_tuples_subject
+            ON relationship_tuples (subject_type, subject_id);
+
+            CREATE INDEX IF NOT EXISTS idx_relationship_tuples_object
+            ON relationship_tuples (object_type, object_id);
+
+            CREATE INDEX IF NOT EXISTS idx_drift_records_entity
+            ON drift_records (provider_id, entity_type, entity_id, status);
+            """
+        )
 
     def _initialize_provisioned_access_schema(self) -> None:
         columns = self._table_columns("provisioned_access")
@@ -408,6 +1321,7 @@ class SqliteStateStore:
         return UserRecord(
             user_id=row["user_id"],
             name=row["name"],
+            email=row["email"],
             department=row["department"],
             role=row["role"],
             manager=row["manager"],
@@ -415,6 +1329,136 @@ class SqliteStateStore:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             terminated_at=_deserialize_timestamp(row["terminated_at"]),
+        )
+
+    @staticmethod
+    def _external_identity_link_from_row(row: sqlite3.Row) -> ExternalIdentityLink:
+        return ExternalIdentityLink(
+            user_id=row["user_id"],
+            provider_id=ProviderId(row["provider_id"]),
+            external_id=row["external_id"],
+            external_username=row["external_username"],
+            email=row["email"],
+            status=ExternalIdentityStatus(row["status"]),
+            last_synced_at=_deserialize_timestamp(row["last_synced_at"]),
+            last_profile_hash=row["last_profile_hash"],
+            last_outbound_hash=row["last_outbound_hash"],
+            metadata=_deserialize_mapping(row["metadata_json"]),
+        )
+
+    @staticmethod
+    def _group_from_row(row: sqlite3.Row) -> GroupRecord:
+        return GroupRecord(
+            group_id=row["group_id"],
+            name=row["name"],
+            description=row["description"],
+            source=row["source"],
+            provider_id=ProviderId(row["provider_id"]) if row["provider_id"] else None,
+            external_id=row["external_id"],
+            org_unit_id=row["org_unit_id"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _group_membership_from_row(row: sqlite3.Row) -> GroupMembership:
+        return GroupMembership(
+            group_id=row["group_id"],
+            member_type=GroupMemberType(row["member_type"]),
+            member_id=row["member_id"],
+            source=row["source"],
+            provider_id=ProviderId(row["provider_id"]) if row["provider_id"] else None,
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _org_unit_from_row(row: sqlite3.Row) -> OrgUnitRecord:
+        return OrgUnitRecord(
+            org_unit_id=row["org_unit_id"],
+            name=row["name"],
+            parent_org_unit_id=row["parent_org_unit_id"],
+            source=row["source"],
+            provider_id=ProviderId(row["provider_id"]) if row["provider_id"] else None,
+            external_id=row["external_id"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _resource_from_row(row: sqlite3.Row) -> ResourceRecord:
+        return ResourceRecord(
+            resource_id=row["resource_id"],
+            resource_type=row["resource_type"],
+            display_name=row["display_name"],
+            app_id=row["app_id"],
+            external_resource_id=row["external_resource_id"],
+            org_unit_id=row["org_unit_id"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            attributes=_deserialize_mapping(row["attributes_json"]),
+        )
+
+    @staticmethod
+    def _relationship_from_row(row: sqlite3.Row) -> RelationshipTuple:
+        return RelationshipTuple(
+            subject_type=PrincipalType(row["subject_type"]),
+            subject_id=row["subject_id"],
+            relation=row["relation"],
+            object_type=PrincipalType(row["object_type"]),
+            object_id=row["object_id"],
+            source=row["source"],
+            provider_id=ProviderId(row["provider_id"]) if row["provider_id"] else None,
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            attributes=_deserialize_mapping(row["attributes_json"]),
+        )
+
+    @staticmethod
+    def _sync_state_from_row(row: sqlite3.Row) -> SyncState:
+        return SyncState(
+            provider_id=ProviderId(row["provider_id"]),
+            direction=SyncDirection(row["direction"]),
+            status=SyncRunStatus(row["status"]),
+            last_started_at=_deserialize_timestamp(row["last_started_at"]),
+            last_completed_at=_deserialize_timestamp(row["last_completed_at"]),
+            last_success_at=_deserialize_timestamp(row["last_success_at"]),
+            cursor=row["cursor"],
+            last_error=row["last_error"],
+            run_id=row["run_id"],
+            details=_deserialize_mapping(row["details_json"]),
+        )
+
+    @staticmethod
+    def _drift_record_from_row(row: sqlite3.Row) -> DriftRecord:
+        return DriftRecord(
+            drift_id=row["drift_id"],
+            provider_id=ProviderId(row["provider_id"]),
+            entity_type=row["entity_type"],
+            entity_id=row["entity_id"],
+            drift_kind=row["drift_kind"],
+            status=DriftStatus(row["status"]),
+            detected_at=datetime.fromisoformat(row["detected_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
+            desired_state=_deserialize_mapping(row["desired_state_json"]),
+            observed_state=_deserialize_mapping(row["observed_state_json"]),
+            resolution_note=row["resolution_note"],
+        )
+
+    @staticmethod
+    def _projection_binding_from_row(row: sqlite3.Row) -> ProviderProjectionBinding:
+        return ProviderProjectionBinding(
+            provider_id=ProviderId(row["provider_id"]),
+            user_id=row["user_id"],
+            target_type=ProjectionTargetType(row["target_type"]),
+            target_id=row["target_id"],
+            binding_key=row["binding_key"],
+            desired_hash=row["desired_hash"],
+            observed_hash=row["observed_hash"],
+            status=row["status"],
+            last_reconciled_at=_deserialize_timestamp(row["last_reconciled_at"]),
+            last_correlation_id=row["last_correlation_id"],
+            metadata=_deserialize_mapping(row["metadata_json"]),
         )
 
 
@@ -426,7 +1470,7 @@ class MockSaasProvisioner:
 
     def grant_access(self, grant: ProvisionedAccess) -> None:
         """Create or update an active access grant."""
-        attributes_json = _serialize_attributes(grant.attributes)
+        attributes_json = _serialize_mapping(grant.attributes)
         update_result = self.store.connection.execute(
             """
             UPDATE provisioned_access
@@ -591,5 +1635,5 @@ class MockSaasProvisioner:
             expires_at=_deserialize_timestamp(row["expires_at"]),
             granted_by=row["granted_by"],
             reason=row["reason"],
-            attributes=_deserialize_attributes(row["attributes_json"]),
+            attributes=_deserialize_mapping(row["attributes_json"]),
         )

@@ -1,4 +1,7 @@
 roles:
+  external_identity_only:
+    description: Canonical identity imported from an external provider before an internal role is assigned.
+    baseline_access: []
   service_desk_analyst:
     description: Front-line support engineer handling tickets and access triage.
     baseline_access:

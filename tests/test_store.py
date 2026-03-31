@@ -95,3 +95,26 @@ def test_schema_migration_preserves_legacy_flat_grants(config_dir, database_path
             "reason": "role:iam_analyst",
         }
     ]
+
+
+def test_schema_initialization_adds_canonical_iam_tables(config_dir, database_path):
+    service = build_service(config_dir=config_dir, database_path=database_path)
+    tables = {
+        row["name"]
+        for row in service.store.connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+
+    assert {
+        "external_identity_links",
+        "user_field_sources",
+        "groups",
+        "group_memberships",
+        "org_units",
+        "resources",
+        "relationship_tuples",
+        "sync_states",
+        "drift_records",
+        "provider_projection_bindings",
+    }.issubset(tables)

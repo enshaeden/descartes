@@ -121,6 +121,58 @@ Okta application access is now the third scoped implementation and exercises a n
 - SQLite uniqueness and migration logic are more involved because scope is now part of the access key
 - this implementation intentionally uses exact-match reconciliation instead of permission hierarchy expansion, so `manage` does not automatically materialize `write` and `read`
 
+## Decision 3c: Keep a canonical identity model separate from provider state
+
+### Decision
+
+Keep the current `users` table as the canonical lifecycle backbone and extend the system with provider links, field-source metadata, groups, org units, resources, relationship tuples, sync state, drift state, and projection bindings.
+
+### Why
+
+- preserves continuity with the existing lifecycle and scoped-permission implementation
+- avoids coupling the core model to Okta or Entra schemas
+- gives the service a durable source of truth for reconciliation and audit
+- supports future providers without another domain rewrite
+
+### Tradeoffs
+
+- canonical state and provider-observed state must now be merged intentionally
+- the persistence layer is materially larger than the original lifecycle demo
+
+## Decision 3d: Use per-field authority instead of a single authoritative provider
+
+### Decision
+
+Field authority is configured per field with precedence and writeback rules in `config/iam.yaml`.
+
+### Why
+
+- real identity environments often split responsibility across systems
+- prevents a false assumption that one provider owns every profile field
+- keeps lifecycle status under explicit control-plane orchestration
+
+### Tradeoffs
+
+- merge behavior is more complex than a single source-of-truth flag
+- audit volume increases because merge decisions and provider actions are now recorded
+
+## Decision 3e: Project canonical policy downstream into provider constructs
+
+### Decision
+
+Keep internal authorization provider-agnostic and translate it into provider group membership through a projection layer.
+
+### Why
+
+- avoids leaking Okta and Entra primitives into the core authorization model
+- keeps the scoped permission model and ReBAC rules reusable
+- makes provider reconciliation testable with mocked clients
+
+### Tradeoffs
+
+- current projection is intentionally narrower than a full provider admin-role model
+- drift detection must compare desired provider projection against observed provider membership
+
 ## Decision 4: Use append-only audit events with hash chaining
 
 ### Decision
@@ -154,6 +206,23 @@ Store permission grants with a `source` attribute such as `role` or `break_glass
 
 - effective access must be deduplicated when presented to users
 - reconciliation logic is slightly more complex than a flat permission list
+
+## Decision 6: Extend authorization with ReBAC on top of scoped permissions
+
+### Decision
+
+Relationship-derived permissions are evaluated into the same scoped grant shape through an internal `control_plane` application instead of inventing a parallel authorization result model.
+
+### Why
+
+- keeps the existing grant model central to the system
+- allows effective access to combine direct grants, role grants, and relationship-derived grants without special-case callers
+- supports organization-aware access decisions such as manager approvals and delegated administration
+
+### Tradeoffs
+
+- relationship evaluation requires extra graph state and traversal
+- the current implementation focuses on a pragmatic subset of common admin relationships rather than a general policy language
 
 ## Observability
 
@@ -193,7 +262,10 @@ Store permission grants with a `source` attribute such as `role` or `break_glass
 
 ## Known limitations
 
+- Okta and Entra connectors are fake/in-memory adapters; live API integration is intentionally out of scope for this repo
+- sync is polling-based; webhook processing is only a future extension point
 - no background scheduler for automatic expiry cleanup
 - no standalone migration framework yet because the schema is intentionally small
 - permission hierarchy expansion is not implemented; reconciliation uses exact matches on the full scoped key
+- provider projection currently targets group membership only
 - no external secrets management because there are no third-party API credentials in this project

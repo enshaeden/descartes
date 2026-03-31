@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = service.create_user(
                 user_id=args.user_id,
                 name=args.name,
+                email=args.email,
                 department=args.department,
                 role=args.role,
                 manager=args.manager,
@@ -49,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "terminate-user":
             payload = service.terminate_user(
+                user_id=args.user_id,
+                actor=args.actor,
+                reason=args.reason,
+            )
+        elif args.command == "reactivate-user":
+            payload = service.reactivate_user(
                 user_id=args.user_id,
                 actor=args.actor,
                 reason=args.reason,
@@ -72,6 +79,16 @@ def main(argv: list[str] | None = None) -> int:
             payload = service.get_user_state(args.user_id)
         elif args.command == "list-users":
             payload = {"users": service.list_users()}
+        elif args.command == "sync-provider":
+            payload = service.sync_provider(
+                provider_id=args.provider,
+                direction=args.direction,
+                actor=args.actor,
+            )
+        elif args.command == "sync-all-providers":
+            payload = service.sync_all_providers(actor=args.actor)
+        elif args.command == "show-sync-status":
+            payload = service.list_sync_status()
         elif args.command == "show-audit":
             payload = {"events": service.show_audit(limit=args.limit)}
         elif args.command == "verify-audit":
@@ -116,6 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     create_user.add_argument("--user-id", required=True)
     create_user.add_argument("--name", required=True)
+    create_user.add_argument("--email", default=None)
     create_user.add_argument("--department", required=True)
     create_user.add_argument("--role", required=True)
     create_user.add_argument("--manager", required=True)
@@ -146,6 +164,15 @@ def build_parser() -> argparse.ArgumentParser:
     terminate_user.add_argument("--user-id", required=True)
     terminate_user.add_argument("--reason", required=True)
     terminate_user.add_argument("--actor", default="system")
+
+    reactivate_user = subparsers.add_parser(
+        "reactivate-user",
+        parents=[common],
+        help="Reactivate a terminated user and reconcile baseline access.",
+    )
+    reactivate_user.add_argument("--user-id", required=True)
+    reactivate_user.add_argument("--reason", required=True)
+    reactivate_user.add_argument("--actor", default="system")
 
     break_glass = subparsers.add_parser(
         "grant-break-glass",
@@ -183,6 +210,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("list-users", parents=[common], help="List all users.")
 
+    sync_provider = subparsers.add_parser(
+        "sync-provider",
+        parents=[common],
+        help="Run inbound and/or outbound sync for a provider.",
+    )
+    sync_provider.add_argument("--provider", required=True, choices=["okta", "entra"])
+    sync_provider.add_argument("--direction", default="both", choices=["inbound", "outbound", "both"])
+    sync_provider.add_argument("--actor", default="system")
+
+    sync_all = subparsers.add_parser(
+        "sync-all-providers",
+        parents=[common],
+        help="Run sync for every enabled provider.",
+    )
+    sync_all.add_argument("--actor", default="system")
+
+    subparsers.add_parser(
+        "show-sync-status",
+        parents=[common],
+        help="Show connector health, sync state, and drift summary.",
+    )
+
     show_audit = subparsers.add_parser(
         "show-audit",
         parents=[common],
@@ -209,6 +258,7 @@ def _import_users(*, service: object, file_path: Path, actor: str) -> dict[str, 
             service.create_user(
                 user_id=str(item.get("user_id", "")),
                 name=str(item.get("name", "")),
+                email=str(item.get("email")) if item.get("email") is not None else None,
                 department=str(item.get("department", "")),
                 role=str(item.get("role", "")),
                 manager=str(item.get("manager", "")),

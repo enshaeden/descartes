@@ -1,10 +1,10 @@
 # identity-lifecycle-lab
 
-`identity-lifecycle-lab` is a portfolio project that simulates an identity and access management lifecycle using production-style patterns instead of ad hoc scripts. It demonstrates joiner, mover, leaver, RBAC reconciliation, emergency break-glass access, immutable audit logging, and local persistence with SQLite.
+`identity-lifecycle-lab` is a portfolio project that simulates an identity and access management lifecycle using production-style patterns instead of ad hoc scripts. It now extends the original scoped-permission lifecycle lab into a small canonical IAM control plane with joiner, mover, leaver, rehire, RBAC + ReBAC evaluation, bi-directional Okta and Microsoft Entra ID sync, provider projection, immutable audit logging, and local persistence with SQLite.
 
 The implementation is intentionally vendor-neutral. It uses general IAM concepts that are common across Okta, Entra ID, Google Workspace, GitHub, Jira, and PagerDuty style environments without copying any employer-specific workflows or data.
 
-The current version uses a generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, Jira project access is the second, and Okta application access is the third. The model is intended to support future services such as Google Workspace and PagerDuty without another domain rewrite.
+The current version still uses the generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, Jira project access is the second, and Okta application access is the third. The new IAM features build on that foundation instead of replacing it with flat entitlements.
 
 ## Why this project exists
 
@@ -12,10 +12,11 @@ IT and Systems Engineers are often expected to automate lifecycle tasks that tou
 
 - clean architecture boundaries between domain, application, and infrastructure
 - YAML-driven RBAC policy
+- YAML-driven field authority, provider projection, and relationship policy
 - SQLite-backed state storage
 - append-only audit events with trigger-based immutability and hash chaining
 - a simple CLI to demo real lifecycle flows
-- automated tests covering baseline access, reconciliation, deprovisioning, break-glass expiry, and audit behavior
+- automated tests covering baseline access, provider linking, sync, projection, ReBAC, migration, deprovisioning, break-glass expiry, and audit behavior
 
 ## Architecture
 
@@ -23,6 +24,8 @@ IT and Systems Engineers are often expected to automate lifecycle tasks that tou
 CLI / Web UI
   -> application service
     -> domain policy model
+    -> canonical identity + relationship model
+    -> provider connectors + projection engine
     -> SQLite identity store
     -> mock SaaS provisioner
     -> immutable audit log
@@ -31,9 +34,9 @@ CLI / Web UI
 Key runtime components:
 
 - `src/identity_lifecycle_lab/domain/`: immutable domain types and RBAC catalog logic
-- `src/identity_lifecycle_lab/application/`: lifecycle orchestration and reconciliation rules
-- `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, and mock provisioning target
-- `config/`: application catalog, role baselines, and break-glass policy
+- `src/identity_lifecycle_lab/application/`: lifecycle orchestration, sync, and relationship-aware authorization
+- `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, mock provisioning target, and provider connectors
+- `config/`: application catalog, role baselines, break-glass policy, and IAM control-plane config
 - `data/`: sample users for demo import
 - `architecture/decisions.md`: design decisions, tradeoffs, rollback approach, and limitations
 
@@ -45,6 +48,7 @@ identity-lifecycle-lab/
 │   └── decisions.md
 ├── config/
 │   ├── apps.yaml
+│   ├── iam.yaml
 │   ├── policies.yaml
 │   └── roles.yaml
 ├── data/
@@ -90,6 +94,14 @@ python -m identity_lifecycle_lab import-users --file data/sample_users.json
 python -m identity_lifecycle_lab show-user --user-id u1001
 ```
 
+Run provider sync to ingest or project canonical state:
+
+```bash
+python -m identity_lifecycle_lab sync-provider --provider okta --direction inbound
+python -m identity_lifecycle_lab sync-provider --provider entra --direction outbound
+python -m identity_lifecycle_lab show-sync-status
+```
+
 Run a mover event:
 
 ```bash
@@ -127,6 +139,15 @@ python -m identity_lifecycle_lab terminate-user \
 python -m identity_lifecycle_lab show-user --user-id u1003
 ```
 
+Reactivate a previously terminated user:
+
+```bash
+python -m identity_lifecycle_lab reactivate-user \
+  --user-id u1003 \
+  --actor hr.workflow \
+  --reason "rehire approved"
+```
+
 Inspect and verify the audit log:
 
 ```bash
@@ -141,20 +162,25 @@ python -m identity_lifecycle_lab verify-audit
 - `import-users`: import a JSON array of users and apply baseline access
 - `change-role`: reconcile access when a user moves to a different role
 - `terminate-user`: revoke all access and mark the user terminated
+- `reactivate-user`: restore a terminated user and reconcile baseline access
 - `grant-break-glass`: grant time-bound emergency access using `--permission` and optional scope fields; `--entitlement` remains as a legacy alias for flat permissions
 - `expire-access`: revoke expired break-glass grants
 - `show-user`: show identity record, active grants, and effective access
 - `list-users`: show all users and statuses
+- `sync-provider`: run inbound and/or outbound sync for Okta or Entra
+- `sync-all-providers`: run sync for every enabled provider
+- `show-sync-status`: show connector health, sync state, and drift summary
 - `show-audit`: return recent audit records
 - `verify-audit`: validate the audit hash chain
 
 ## Configuration model
 
-RBAC is driven from YAML rather than hardcoded logic.
+RBAC and the new IAM control-plane behavior are driven from YAML rather than hardcoded logic.
 
 - `config/apps.yaml` defines each application's permission model
 - `config/roles.yaml` maps each role to baseline access
 - `config/policies.yaml` defines break-glass guardrails such as max duration and allowed privileged grants
+- `config/iam.yaml` defines provider seeds, field authority, provider projection rules, inbound group mappings, and relationship-derived grant rules
 
 The repo previously modeled access as a flat `app + entitlement` pair. The current internal model is:
 
@@ -206,6 +232,67 @@ Compatibility decision:
 
 Reconciliation behavior is exact-match on the full scoped key. For example, `manage` does not expand into synthetic `write` and `read` grants for the same resource.
 
+## Canonical IAM control plane
+
+The current implementation keeps the scoped-permission core intact and extends the domain around it with canonical IAM entities:
+
+- canonical users stored in `users`
+- external identity links for Okta and Entra
+- canonical groups and memberships
+- org units
+- canonical resources
+- relationship tuples for ReBAC
+- sync state, drift state, and provider projection bindings
+
+Field authority is deterministic and per field. `config/iam.yaml` controls precedence and writeback targets, so different profile fields can come from different systems. The default example configuration uses:
+
+- display name from Okta first
+- department from Entra first
+- manager from Entra then Okta
+- lifecycle status from the control plane
+
+Inbound sync behavior:
+
+- fetch users, groups, and memberships from Okta or Entra
+- link provider identities to canonical users by existing link or email match
+- auto-create canonical users with the `external_identity_only` role when no match exists
+- apply field authority rules to merge provider profile data
+- store org-unit and manager relationships
+- record drift when provider state diverges from desired group membership or lifecycle status
+
+Outbound sync behavior:
+
+- project canonical lifecycle status outward to linked provider accounts
+- auto-create provider users when configured
+- project role-, permission-, and group-derived membership into provider groups
+- persist projection bindings for audit and admin visibility
+- reconcile drift idempotently
+
+## RBAC + ReBAC
+
+The repo still uses scoped permissions as the base grant model. Effective access is now the union of:
+
+- direct scoped grants stored in `provisioned_access`
+- role-derived grants from `config/roles.yaml`
+- relationship-derived grants evaluated from canonical tuples and group memberships
+
+Relationship-derived access is emitted using the same scoped grant shape through the internal `control_plane` application. This keeps authorization provider-agnostic while allowing policies such as:
+
+- managers approve access for direct reports
+- delegated support teams administer resources in an org unit
+- owners manage specific resources without a global admin role
+- delegated admins manage only the groups or resources they administer
+
+## Provider projection
+
+Internal policy is not defined in Okta groups or Entra directory roles. Instead:
+
+1. the control plane computes canonical desired state
+2. projection rules translate that state into provider targets
+3. connectors reconcile those provider targets outward
+
+The current repo models provider projection through group membership because it is simple, auditable, and testable with fake clients. The design is intended to support richer provider-specific targets later without moving provider semantics into the core domain model.
+
 ## Web UI
 
 The project now includes a lightweight server-rendered GUI on top of the same lifecycle service used by the CLI.
@@ -229,8 +316,11 @@ The UI supports:
 - creating users from a form
 - browsing all users and viewing a detailed user page
 - changing a role and reconciling access
+- reactivating a terminated user
 - granting break-glass access with policy-enforced expiry
 - terminating a user and revoking access
+- running provider sync
+- reviewing linked provider identities, field authority, relationships, projection bindings, and drift
 - reviewing recent audit events and audit-chain verification
 
 Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes GitHub repository, Jira project, and Okta application labels for break-glass selections, while the underlying service and domain logic remain app-agnostic.
@@ -238,6 +328,14 @@ Scoped permissions are displayed with resource type, resource identifier, and pe
 Implementation notes:
 
 - the web layer is intentionally thin and delegates all lifecycle behavior to the application service
+- provider connectors are fake/local by design; no live Okta or Entra credentials are required
+
+## Limitations
+
+- Okta and Entra connectors use in-memory fake clients rather than live APIs
+- sync is polling-style only; webhook handling is not production complete
+- relationship policy is intentionally pragmatic and currently focused on common admin patterns
+- provider projection currently targets group membership only
 - forms use POST-redirect-GET to avoid accidental resubmission
 - CSRF protection is enabled for state-changing routes
 - SQLite connections are scoped per request thread, which keeps the Flask UI compatible with threaded request handling

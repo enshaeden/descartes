@@ -1,0 +1,165 @@
+providers:
+  okta:
+    enabled: true
+    inbound_enabled: true
+    outbound_enabled: true
+    auto_create_users: true
+    mock_data:
+      users:
+        - external_id: okta-u1001
+          username: morgan.lee@example.com
+          email: morgan.lee@example.com
+          display_name: Morgan Lee
+          department: Identity
+          manager_external_id: okta-u9001
+          status: active
+          org_unit_name: Identity
+        - external_id: okta-u9001
+          username: taylor.morgan@example.com
+          email: taylor.morgan@example.com
+          display_name: Taylor Morgan
+          department: Identity
+          status: active
+          org_unit_name: Identity
+      groups:
+        - external_id: okta-g-iam-approvers
+          display_name: IAM Approvers
+          description: Approval managers from Okta.
+      memberships:
+        - group_external_id: okta-g-iam-approvers
+          member_external_id: okta-u9001
+  entra:
+    enabled: true
+    inbound_enabled: true
+    outbound_enabled: true
+    auto_create_users: true
+    mock_data:
+      users:
+        - external_id: entra-u1001
+          username: morgan.lee@example.com
+          email: morgan.lee@example.com
+          display_name: Morgan Lee
+          department: Platform Engineering
+          manager_external_id: entra-u9001
+          status: active
+          org_unit_name: Engineering
+        - external_id: entra-u9001
+          username: taylor.morgan@example.com
+          email: taylor.morgan@example.com
+          display_name: Taylor Morgan
+          department: Engineering Leadership
+          status: active
+          org_unit_name: Engineering
+      groups:
+        - external_id: entra-g-support-ops
+          display_name: Support Operations
+          description: Delegated support team from Entra.
+      memberships:
+        - group_external_id: entra-g-support-ops
+          member_external_id: entra-u9001
+
+field_authority:
+  name:
+    precedence:
+      - okta
+      - entra
+      - control_plane
+    writeback_providers:
+      - okta
+  department:
+    precedence:
+      - entra
+      - okta
+      - control_plane
+    writeback_providers:
+      - entra
+  manager:
+    precedence:
+      - entra
+      - okta
+      - control_plane
+    writeback_providers:
+      - okta
+      - entra
+  email:
+    precedence:
+      - okta
+      - entra
+      - control_plane
+    writeback_providers:
+      - okta
+      - entra
+  status:
+    precedence:
+      - control_plane
+    writeback_providers:
+      - okta
+      - entra
+
+projection_rules:
+  - rule_id: okta-role-iam-analyst
+    provider: okta
+    source_type: role
+    role: iam_analyst
+    target_type: group
+    target_id: okta-g-role-iam-analyst
+  - rule_id: entra-role-platform-engineer
+    provider: entra
+    source_type: role
+    role: platform_engineer
+    target_type: group
+    target_id: entra-g-role-platform-engineer
+  - rule_id: okta-github-platform-api-write
+    provider: okta
+    source_type: permission
+    permission_grant:
+      app: github
+      resource_type: repository
+      resource_id: acme/platform-api
+      permission: write
+    target_type: group
+    target_id: okta-g-platform-api-write
+  - rule_id: entra-approval-managers
+    provider: entra
+    source_type: group
+    canonical_group_id: approval_managers
+    target_type: group
+    target_id: entra-g-approval-managers
+
+inbound_group_mappings:
+  - provider: okta
+    external_group_id: okta-g-iam-approvers
+    canonical_group_id: approval_managers
+    display_name: Approval Managers
+    description: Managers who can approve access for direct reports.
+  - provider: entra
+    external_group_id: entra-g-support-ops
+    canonical_group_id: support_operations
+    display_name: Support Operations
+    description: Delegated support team for org administration.
+
+relation_grants:
+  - relation: manages
+    app: control_plane
+    permission: approve_access
+    resource_type: user
+  - relation: can_approve_for
+    app: control_plane
+    permission: approve_access
+    resource_type: user
+  - relation: owns
+    app: control_plane
+    permission: manage
+    resource_type: resource
+  - relation: administers
+    app: control_plane
+    permission: manage
+    resource_type: object_type
+    expand_org_unit_resources: true
+    expanded_permission: manage
+  - relation: supports
+    app: control_plane
+    permission: administer
+    resource_type: org_unit
+    expand_org_unit_resources: true
+    expanded_permission: manage

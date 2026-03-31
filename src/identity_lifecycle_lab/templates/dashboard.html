@@ -26,6 +26,7 @@
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <label>User ID<input name="user_id" required placeholder="u1042"></label>
         <label>Name<input name="name" required placeholder="Taylor Morgan"></label>
+        <label>Email<input name="email" type="email" placeholder="taylor.morgan@example.com"></label>
         <label>Department<input name="department" required placeholder="IT Operations"></label>
         <label>Manager<input name="manager" required placeholder="Jordan Patel"></label>
         <label>Role
@@ -63,6 +64,60 @@
   </section>
 
   <section class="panel-grid">
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Provider Sync</h2>
+        <p>Run inbound or outbound reconciliation for the connected identity providers.</p>
+      </div>
+      <form class="stack-form" method="post" action="{{ url_for('sync_provider_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label>Provider
+          <select name="provider" required>
+            <option value="okta">okta</option>
+            <option value="entra">entra</option>
+          </select>
+        </label>
+        <label>Direction
+          <select name="direction" required>
+            <option value="both">both</option>
+            <option value="inbound">inbound</option>
+            <option value="outbound">outbound</option>
+          </select>
+        </label>
+        <label>Actor<input name="actor" value="web.ui"></label>
+        <button type="submit">Run Provider Sync</button>
+      </form>
+      <form class="stack-form" method="post" action="{{ url_for('sync_all_route') }}">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="actor" value="web.ui">
+        <button type="submit">Run All Providers</button>
+      </form>
+    </article>
+
+    <article class="panel">
+      <div class="panel-heading">
+        <h2>Connector Status</h2>
+        <p>Health, sync state, and open drift summary.</p>
+      </div>
+      <ul class="compact-list">
+        {% for connector in sync_status.connector_health %}
+          <li>{{ connector.provider }}: {{ connector.status }} (users={{ connector.user_count }}, groups={{ connector.group_count }})</li>
+        {% else %}
+          <li>No connectors configured.</li>
+        {% endfor %}
+      </ul>
+      <ul class="compact-list">
+        {% for state in sync_status.sync_states %}
+          <li>{{ state.provider }} {{ state.direction }}: {{ state.status }}</li>
+        {% else %}
+          <li>No sync runs recorded yet.</li>
+        {% endfor %}
+      </ul>
+      <p>Open drift records: {{ sync_status.open_drift_count }}</p>
+    </article>
+  </section>
+
+  <section class="panel-grid">
     <article class="panel panel-wide">
       <div class="panel-heading">
         <h2>Users</h2>
@@ -74,6 +129,7 @@
             <tr>
               <th>User ID</th>
               <th>Name</th>
+              <th>Email</th>
               <th>Department</th>
               <th>Role</th>
               <th>Status</th>
@@ -85,6 +141,7 @@
               <tr>
                 <td>{{ user.user_id }}</td>
                 <td>{{ user.name }}</td>
+                <td>{{ user.email or "n/a" }}</td>
                 <td>{{ user.department }}</td>
                 <td>{{ user.role }}</td>
                 <td><span class="status status-{{ user.status }}">{{ user.status }}</span></td>
@@ -92,7 +149,7 @@
               </tr>
             {% else %}
               <tr>
-                <td colspan="6">No users yet. Create one with the form above or import sample users from the CLI.</td>
+                <td colspan="7">No users yet. Create one with the form above or import sample users from the CLI.</td>
               </tr>
             {% endfor %}
           </tbody>

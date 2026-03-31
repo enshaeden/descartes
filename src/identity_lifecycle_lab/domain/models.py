@@ -84,6 +84,7 @@ class UserRecord:
 
     user_id: str
     name: str
+    email: str | None
     department: str
     role: str
     manager: str
@@ -92,11 +93,18 @@ class UserRecord:
     updated_at: datetime
     terminated_at: datetime | None = None
 
+    @property
+    def display_name(self) -> str:
+        """Canonical alias for the existing name field."""
+        return self.name
+
     def to_dict(self) -> dict[str, str | None]:
         """Serialize the user for CLI output."""
         return {
             "user_id": self.user_id,
             "name": self.name,
+            "display_name": self.display_name,
+            "email": self.email,
             "department": self.department,
             "role": self.role,
             "manager": self.manager,
