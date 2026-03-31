@@ -31,6 +31,8 @@ def test_dashboard_renders(client):
 
     assert response.status_code == 200
     assert b"Identity Lifecycle Dashboard" in response.data
+    assert b"Jira project PLATFORM (administer)" in response.data
+    assert b"Okta application privileged-access-console (administer)" in response.data
 
 
 def test_web_create_user_flow(client, web_app):
@@ -120,6 +122,86 @@ def test_web_break_glass_flow(client, web_app):
     assert response.status_code == 200
     assert b"Granted temporary emergency access to u5003" in response.data
     assert ("github", "repository", "acme/platform-api", "manage") in {
+        (item["app"], item["resource_type"], item["resource_id"], item["permission"])
+        for item in state["effective_access"]
+    }
+
+
+def test_web_jira_project_break_glass_flow(client, web_app):
+    service = web_app.extensions["identity_lifecycle_service"]
+    service.create_user(
+        user_id="u5004",
+        name="Taylor Brooks",
+        department="Identity",
+        role="service_desk_analyst",
+        manager="Jordan Patel",
+    )
+
+    response = client.post(
+        "/break-glass",
+        data={
+            "_csrf_token": _csrf(client),
+            "user_id": "u5004",
+            "grant_selection": json.dumps(
+                {
+                    "app": "jira",
+                    "resource_type": "project",
+                    "resource_id": "PLATFORM",
+                    "permission": "administer",
+                }
+            ),
+            "hours": "1",
+            "requested_by": "incident.commander",
+            "reason": "P1 change freeze override",
+            "actor": "web.ui",
+        },
+        follow_redirects=True,
+    )
+    state = service.get_user_state("u5004")
+
+    assert response.status_code == 200
+    assert b"Granted temporary emergency access to u5004" in response.data
+    assert ("jira", "project", "PLATFORM", "administer") in {
+        (item["app"], item["resource_type"], item["resource_id"], item["permission"])
+        for item in state["effective_access"]
+    }
+
+
+def test_web_okta_application_break_glass_flow(client, web_app):
+    service = web_app.extensions["identity_lifecycle_service"]
+    service.create_user(
+        user_id="u5005",
+        name="Jordan Ellis",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+    )
+
+    response = client.post(
+        "/break-glass",
+        data={
+            "_csrf_token": _csrf(client),
+            "user_id": "u5005",
+            "grant_selection": json.dumps(
+                {
+                    "app": "okta",
+                    "resource_type": "application",
+                    "resource_id": "privileged-access-console",
+                    "permission": "administer",
+                }
+            ),
+            "hours": "1",
+            "requested_by": "incident.commander",
+            "reason": "P1 authentication outage",
+            "actor": "web.ui",
+        },
+        follow_redirects=True,
+    )
+    state = service.get_user_state("u5005")
+
+    assert response.status_code == 200
+    assert b"Granted temporary emergency access to u5005" in response.data
+    assert ("okta", "application", "privileged-access-console", "administer") in {
         (item["app"], item["resource_type"], item["resource_id"], item["permission"])
         for item in state["effective_access"]
     }

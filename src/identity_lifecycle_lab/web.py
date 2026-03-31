@@ -348,6 +348,10 @@ def _format_access_label(access: dict[str, object]) -> str:
     resource_id = access.get("resource_id")
     if app_id == "github" and resource_type == "repository" and isinstance(resource_id, str):
         return f"GitHub repository {resource_id} ({permission})"
+    if app_id == "jira" and resource_type == "project" and isinstance(resource_id, str):
+        return f"Jira project {resource_id} ({permission})"
+    if app_id == "okta" and resource_type == "application" and isinstance(resource_id, str):
+        return f"Okta application {resource_id} ({permission})"
     if isinstance(resource_type, str) and isinstance(resource_id, str):
         return f"{app_id} {resource_type} {resource_id} ({permission})"
     return f"{app_id}:{permission}"

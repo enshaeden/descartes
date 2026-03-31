@@ -93,11 +93,27 @@ GitHub repository access is the first scoped implementation:
 - `resource_id: owner/repository`
 - `permission: read | write | manage`
 
+Jira project access is now the second scoped implementation and demonstrates that one application can expose both global flat permissions and scoped permissions:
+
+- `app: jira`
+- `resource_type: project`
+- `resource_id: PROJECTKEY`
+- `permission: browse | edit | administer`
+
+Okta application access is now the third scoped implementation and exercises a non-repository, non-project resource shape:
+
+- `app: okta`
+- `resource_type: application`
+- `resource_id: app-key`
+- `permission: assign | manage | administer`
+
 ### Why
 
 - keeps the domain model reusable for future services such as Jira, Okta, Google Workspace, and PagerDuty
 - keeps service-specific validation in the catalog/config layer instead of leaking vendor fields into the core domain
 - allows a controlled migration path from flat access to resource-aware access
+- proves the model can support mixed permission shapes within a single service definition
+- proves the model can support different scoped resource kinds across services without further domain changes
 
 ### Tradeoffs
 

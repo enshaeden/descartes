@@ -4,7 +4,7 @@
 
 The implementation is intentionally vendor-neutral. It uses general IAM concepts that are common across Okta, Entra ID, Google Workspace, GitHub, Jira, and PagerDuty style environments without copying any employer-specific workflows or data.
 
-The current version uses a generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, but the model is intended to support future services such as Jira, Okta, Google Workspace, and PagerDuty without another domain rewrite.
+The current version uses a generic permission model based on `app + optional resource scope + permission`. GitHub repository access is the first scoped implementation in the repo, Jira project access is the second, and Okta application access is the third. The model is intended to support future services such as Google Workspace and PagerDuty without another domain rewrite.
 
 ## Why this project exists
 
@@ -172,10 +172,31 @@ Current YAML uses a generic `permission` field for both flat and scoped entries.
   permission: write
 ```
 
+Jira now demonstrates a mixed model in a single app definition: global flat permissions can still exist alongside project-scoped permissions.
+
+```yaml
+- app: jira
+  permission: audit_reader
+
+- app: jira
+  resource_type: project
+  resource_id: PLATFORM
+  permission: administer
+```
+
+Okta now demonstrates a non-repository, non-project resource type using application-scoped access:
+
+```yaml
+- app: okta
+  resource_type: application
+  resource_id: workforce-identity
+  permission: manage
+```
+
 Applications can expose either:
 
 - `legacy_entitlements` for flat permissions such as `okta/app_admin`
-- `scoped_resources` for resource-aware permissions such as GitHub repositories
+- `scoped_resources` for resource-aware permissions such as GitHub repositories, Jira projects, or Okta applications
 
 Compatibility decision:
 
@@ -212,7 +233,7 @@ The UI supports:
 - terminating a user and revoking access
 - reviewing recent audit events and audit-chain verification
 
-Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes a GitHub-specific repository label for break-glass selections, while the underlying service and domain logic remain app-agnostic.
+Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes GitHub repository, Jira project, and Okta application labels for break-glass selections, while the underlying service and domain logic remain app-agnostic.
 
 Implementation notes:
 
@@ -272,6 +293,8 @@ Coverage includes:
 
 - YAML-driven RBAC resolution
 - scoped permission parsing and validation
+- mixed flat-plus-scoped app definitions
+- multiple scoped resource types across different services
 - legacy flat-config compatibility
 - joiner baseline provisioning
 - mover reconciliation and deprovisioning
@@ -279,7 +302,7 @@ Coverage includes:
 - break-glass expiry behavior
 - SQLite schema migration for legacy grants
 - audit immutability and chain verification
-- web UI route and GitHub repository break-glass form behavior
+- web UI route and scoped break-glass form behavior for GitHub repositories, Jira projects, and Okta applications
 
 ## Future improvements
 

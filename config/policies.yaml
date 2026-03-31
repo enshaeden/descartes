@@ -3,9 +3,17 @@ break_glass:
   allowed_permissions:
     - app: okta
       permission: super_admin
+    - app: okta
+      resource_type: application
+      resource_id: privileged-access-console
+      permission: administer
     - app: github
       resource_type: repository
       resource_id: acme/platform-api
       permission: manage
+    - app: jira
+      resource_type: project
+      resource_id: PLATFORM
+      permission: administer
     - app: pagerduty
       permission: admin

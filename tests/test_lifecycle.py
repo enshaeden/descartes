@@ -46,6 +46,24 @@ def test_change_role_reconciles_added_and_removed_access(service):
     assert ("github", "repository", "acme/platform-api", "read") not in effective
 
 
+def test_jira_project_scoped_role_access_is_exposed(service):
+    service.create_user(
+        user_id="u2006",
+        name="Robin Chen",
+        department="IT",
+        role="platform_engineer",
+        manager="Sam Rivera",
+    )
+
+    state = service.get_user_state("u2006")
+    effective = {
+        (item["app"], item["resource_type"], item["resource_id"], item["permission"])
+        for item in state["effective_access"]
+    }
+
+    assert ("jira", "project", "PLATFORM", "administer") in effective
+
+
 def test_terminate_user_revokes_all_access(service):
     service.create_user(
         user_id="u2003",
@@ -93,12 +111,12 @@ def test_break_glass_expiry_revokes_only_expired_access(service):
         for item in state["effective_access"]
     }
     assert ("github", "repository", "acme/platform-api", "manage") not in effective
-    assert ("okta", None, None, "app_admin") in effective
+    assert ("okta", "application", "workforce-identity", "manage") in effective
 
 
 def test_break_glass_audit_payload_includes_resource_scope(service):
     service.create_user(
-        user_id="u2006",
+        user_id="u2007",
         name="Avery Kim",
         department="Identity",
         role="iam_analyst",
@@ -106,7 +124,7 @@ def test_break_glass_audit_payload_includes_resource_scope(service):
     )
 
     service.grant_break_glass(
-        user_id="u2006",
+        user_id="u2007",
         app_id="github",
         resource_type="repository",
         resource_id="acme/platform-api",
@@ -126,6 +144,64 @@ def test_break_glass_audit_payload_includes_resource_scope(service):
         "resource_id": "acme/platform-api",
         "permission": "manage",
     }
+
+
+def test_jira_project_break_glass_is_allowed_by_policy(service):
+    service.create_user(
+        user_id="u2008",
+        name="Morgan Patel",
+        department="IT",
+        role="service_desk_analyst",
+        manager="Taylor Morgan",
+    )
+
+    service.grant_break_glass(
+        user_id="u2008",
+        app_id="jira",
+        resource_type="project",
+        resource_id="PLATFORM",
+        permission="administer",
+        duration_hours=1,
+        requested_by="incident.commander",
+        reason="P1 change freeze override",
+    )
+
+    state = service.get_user_state("u2008")
+    effective = {
+        (item["app"], item["resource_type"], item["resource_id"], item["permission"])
+        for item in state["effective_access"]
+    }
+
+    assert ("jira", "project", "PLATFORM", "administer") in effective
+
+
+def test_okta_application_break_glass_is_allowed_by_policy(service):
+    service.create_user(
+        user_id="u2009",
+        name="Casey Morgan",
+        department="IT",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+    )
+
+    service.grant_break_glass(
+        user_id="u2009",
+        app_id="okta",
+        resource_type="application",
+        resource_id="privileged-access-console",
+        permission="administer",
+        duration_hours=1,
+        requested_by="incident.commander",
+        reason="P1 authentication outage",
+    )
+
+    state = service.get_user_state("u2009")
+    effective = {
+        (item["app"], item["resource_type"], item["resource_id"], item["permission"])
+        for item in state["effective_access"]
+    }
+
+    assert ("okta", "application", "privileged-access-console", "administer") in effective
 
 
 def test_store_supports_cross_thread_reads(service):

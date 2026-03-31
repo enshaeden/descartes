@@ -24,6 +24,14 @@ applications:
         - agent
         - admin
         - audit_reader
+      scoped_resources:
+        project:
+          permissions:
+            - browse
+            - edit
+            - administer
+          resource_id_pattern: "^[A-Z][A-Z0-9_]+$"
+          resource_id_description: Jira project key
   okta:
     display_name: Okta
     permission_model:
@@ -31,6 +39,14 @@ applications:
         - app_admin
         - security_auditor
         - super_admin
+      scoped_resources:
+        application:
+          permissions:
+            - assign
+            - manage
+            - administer
+          resource_id_pattern: "^[a-z0-9][a-z0-9_.-]*$"
+          resource_id_description: Okta application key
   pagerduty:
     display_name: PagerDuty
     permission_model:

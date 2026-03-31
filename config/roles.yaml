@@ -6,6 +6,10 @@ roles:
         permission: standard_user
       - app: jira
         permission: agent
+      - app: jira
+        resource_type: project
+        resource_id: SUPPORT
+        permission: browse
       - app: github
         resource_type: repository
         resource_id: acme/platform-api
@@ -18,7 +22,9 @@ roles:
       - app: jira
         permission: audit_reader
       - app: okta
-        permission: app_admin
+        resource_type: application
+        resource_id: workforce-identity
+        permission: manage
       - app: github
         resource_type: repository
         resource_id: acme/identity-automation
@@ -33,7 +39,9 @@ roles:
         resource_id: acme/platform-api
         permission: write
       - app: jira
-        permission: admin
+        resource_type: project
+        resource_id: PLATFORM
+        permission: administer
       - app: pagerduty
         permission: responder
   security_engineer:
