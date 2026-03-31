@@ -43,13 +43,48 @@ def create_app(
     app.register_blueprint(create_api_blueprint())
     logger = logging.getLogger("identity_lifecycle_lab.web")
     navigation = [
-        {"label": "Overview", "endpoint": "overview", "endpoints": ("overview",)},
-        {"label": "Users", "endpoint": "users_page", "endpoints": ("users_page", "user_detail")},
-        {"label": "Groups", "endpoint": "groups_page", "endpoints": ("groups_page", "group_detail")},
-        {"label": "Permissions", "endpoint": "permissions_page", "endpoints": ("permissions_page",)},
-        {"label": "Compare", "endpoint": "compare_page", "endpoints": ("compare_page",)},
-        {"label": "Sync", "endpoint": "sync_page", "endpoints": ("sync_page",)},
-        {"label": "Audit", "endpoint": "audit_log", "endpoints": ("audit_log",)},
+        {
+            "label": "Overview",
+            "description": "Status and quick paths",
+            "endpoint": "overview",
+            "endpoints": ("overview",),
+        },
+        {
+            "label": "Users",
+            "description": "Lookup and lifecycle work",
+            "endpoint": "users_page",
+            "endpoints": ("users_page", "user_detail"),
+        },
+        {
+            "label": "Groups",
+            "description": "Membership and org structure",
+            "endpoint": "groups_page",
+            "endpoints": ("groups_page", "group_detail"),
+        },
+        {
+            "label": "Permissions",
+            "description": "Access search and edits",
+            "endpoint": "permissions_page",
+            "endpoints": ("permissions_page",),
+        },
+        {
+            "label": "Compare",
+            "description": "Side-by-side investigation",
+            "endpoint": "compare_page",
+            "endpoints": ("compare_page",),
+        },
+        {
+            "label": "Sync",
+            "description": "Provider health and drift",
+            "endpoint": "sync_page",
+            "endpoints": ("sync_page",),
+        },
+        {
+            "label": "Audit",
+            "description": "Evidence and traceability",
+            "endpoint": "audit_log",
+            "endpoints": ("audit_log",),
+        },
     ]
 
     @app.context_processor
@@ -62,6 +97,8 @@ def create_app(
             "page_url": _current_page_url,
             "pagination_sizes": (10, 25, 50, 100),
             "sidebar_navigation": navigation,
+            "humanize_label": _humanize_identifier,
+            "permission_view_label": _permission_view_label,
         }
 
     @app.before_request
@@ -163,6 +200,7 @@ def create_app(
         """Render the operator overview page."""
         users = service.list_users()
         sync_status = service.list_sync_status()
+        audit_events = service.show_audit(limit=8)
         active_users = sum(1 for user in users if user["status"] == "active")
         terminated_users = len(users) - active_users
         queued_actions = sum(
@@ -170,19 +208,28 @@ def create_app(
             for item in sync_status["provider_action_backlog"]
             if item["status"] in {"pending", "processing", "retry_scheduled"}
         )
+        connector_health = sync_status["connector_health"]
         return render_template(
             "overview.html",
             page_title="Overview",
-            page_subtitle="High-signal status for operator workflows.",
+            page_subtitle="Start with the highest-signal identity, access, sync, and audit status.",
             metrics={
                 "total_users": len(users),
                 "active_users": active_users,
                 "terminated_users": terminated_users,
                 "open_drift_count": sync_status["open_drift_count"],
                 "queued_provider_actions": queued_actions,
+                "connectors_ok": sum(
+                    1 for connector in connector_health if connector["status"] in {"ok", "healthy"}
+                ),
+                "connectors_attention": sum(
+                    1 for connector in connector_health if connector["status"] not in {"ok", "healthy"}
+                ),
             },
             sync_status=sync_status,
-            audit_events=service.show_audit(limit=8),
+            audit_events=audit_events,
+            audit_summary=_summarize_audit_events(audit_events),
+            workflow_links=_overview_workflow_links(sync_status=sync_status),
         )
 
     @app.get("/dashboard")
@@ -208,22 +255,31 @@ def create_app(
         return render_template(
             "users.html",
             page_title="Users",
-            page_subtitle="Lookup, investigate, and create canonical user records.",
+            page_subtitle="Find a user quickly, inspect their current state, and keep creation secondary.",
             results=results,
             role_definitions=service.list_roles(),
+            user_statuses=("active", "terminated"),
+            provider_filters=sorted(provider.value for provider in service.connectors),
         )
 
     @app.get("/users/<user_id>")
     def user_detail(user_id: str):
         """Render a detail page for a single user."""
         state = service.get_user_state(user_id)
+        applications = service.list_applications()
+        break_glass_options = service.list_break_glass_options()
         return render_template(
             "user_detail.html",
-            page_title=f"User {user_id}",
-            page_subtitle="Profile, access, linked identities, provider state, and lifecycle controls.",
+            page_title=state["user"]["name"],
+            page_subtitle=f"User {user_id} • profile, access, provider state, and advanced control-plane details.",
             state=state,
             role_definitions=service.list_roles(),
-            break_glass_options=service.list_break_glass_options(),
+            applications=applications,
+            break_glass_options=break_glass_options,
+            break_glass_catalog=_build_break_glass_catalog(
+                options=break_glass_options,
+                applications=applications,
+            ),
             break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
         )
 
@@ -249,10 +305,11 @@ def create_app(
         return render_template(
             "groups.html",
             page_title="Groups",
-            page_subtitle="Operate canonical groups and inspect provider-mapped groups.",
+            page_subtitle="Search groups first, then manage memberships and org structure without losing context.",
             results=results,
             org_units=service.list_org_units(),
             org_unit_state=org_unit_state,
+            provider_filters=sorted(provider.value for provider in service.connectors),
         )
 
     @app.get("/groups/<group_id>")
@@ -261,8 +318,8 @@ def create_app(
         state = service.get_group_state(group_id)
         return render_template(
             "group_detail.html",
-            page_title=f"Group {group_id}",
-            page_subtitle="Metadata, direct members, nested groups, mappings, projection, and drift.",
+            page_title=state["group"]["name"],
+            page_subtitle=f"Group {group_id} • membership operations, projection context, and advanced state.",
             state=state,
             org_units=service.list_org_units(),
             users=service.search_users()["users"],
@@ -283,14 +340,22 @@ def create_app(
             page=request.args.get("page", default=1, type=int),
             per_page=request.args.get("per_page", default=25, type=int),
         )
+        applications = service.list_applications()
+        break_glass_options = service.list_break_glass_options()
         return render_template(
             "permissions.html",
             page_title="Permissions",
-            page_subtitle="Search effective and source-specific access, manage durable manual grants, and keep break-glass separate.",
+            page_subtitle="Search access first, make durable edits carefully, and keep break-glass distinct and time-bound.",
             results=results,
             users=service.list_users(),
-            applications=service.list_applications(),
-            break_glass_options=service.list_break_glass_options(),
+            applications=applications,
+            permission_form_catalog=_build_permission_form_catalog(applications),
+            break_glass_options=break_glass_options,
+            break_glass_catalog=_build_break_glass_catalog(
+                options=break_glass_options,
+                applications=applications,
+            ),
+            permission_view_options=_permission_view_options(results["views"]),
             break_glass_max_hours=service.catalog.break_glass_policy.max_duration_hours,
         )
 
@@ -299,6 +364,7 @@ def create_app(
         """Render entity and access comparisons."""
         mode = request.args.get("mode")
         comparison = None
+        compare_modes = _compare_modes()
         if mode:
             try:
                 comparison = service.compare_entities(
@@ -312,13 +378,18 @@ def create_app(
         return render_template(
             "compare.html",
             page_title="Compare",
-            page_subtitle="Diff users, role baselines, provider-linked state, groups, and projected access.",
+            page_subtitle="Use a structured side-by-side workflow to compare users, groups, roles, provider state, and projection.",
             comparison=comparison,
             mode=mode or "",
             users=service.list_users(),
             groups=service.list_groups()["groups"],
             roles=service.list_roles(),
             providers=sorted(provider.value for provider in service.connectors),
+            compare_modes=compare_modes,
+            active_compare_mode=next(
+                (option for option in compare_modes if option["value"] == (mode or "")),
+                None,
+            ),
         )
 
     @app.get("/sync")
@@ -328,7 +399,7 @@ def create_app(
         return render_template(
             "sync.html",
             page_title="Sync",
-            page_subtitle="Run provider reconciliation and inspect connector health, drift, and queued actions.",
+            page_subtitle="Run targeted reconciliation, watch connector health, and review backlog and drift without leaving context.",
             sync_status=sync_status,
             providers=sorted(provider.value for provider in service.connectors),
         )
@@ -337,16 +408,17 @@ def create_app(
     def audit_log():
         """Render a page with recent audit events."""
         limit = max(1, min(request.args.get("limit", default=50, type=int), 200))
+        audit_events = service.show_audit(
+            limit=limit,
+            event_type=request.args.get("event_type") or None,
+            actor=request.args.get("actor") or None,
+            subject_id=request.args.get("subject_id") or None,
+        )
         return render_template(
             "audit.html",
             page_title="Audit",
-            page_subtitle="Search append-only evidence and verify hash-chain integrity.",
-            audit_events=service.show_audit(
-                limit=limit,
-                event_type=request.args.get("event_type") or None,
-                actor=request.args.get("actor") or None,
-                subject_id=request.args.get("subject_id") or None,
-            ),
+            page_subtitle="Filter append-only evidence, confirm integrity, and pivot back into operator workflows.",
+            audit_events=audit_events,
             limit=limit,
             filters={
                 "event_type": request.args.get("event_type", ""),
@@ -354,6 +426,7 @@ def create_app(
                 "subject_id": request.args.get("subject_id", ""),
             },
             audit_status=service.verify_audit(),
+            audit_summary=_summarize_audit_events(audit_events),
         )
 
     @app.post("/users")
@@ -473,12 +546,23 @@ def create_app(
     def grant_break_glass_route():
         """Grant break-glass access."""
         user_id = request.form.get("user_id", "")
+        grant_selection = request.form.get("grant_selection")
+        app_id = request.form.get("app_id")
+        resource_type = request.form.get("resource_type")
+        resource_id = request.form.get("resource_id")
+        permission = request.form.get("permission")
         redirect_target = _safe_redirect_target(
             request.form.get("return_to"),
             url_for("user_detail", user_id=user_id) if user_id else url_for("permissions_page"),
         )
         try:
-            selection = _parse_access_selection(request.form.get("grant_selection", ""))
+            selection = _resolve_break_glass_selection(
+                grant_selection=grant_selection,
+                app_id=app_id,
+                resource_type=resource_type,
+                resource_id=resource_id,
+                permission=permission,
+            )
             service.grant_break_glass(
                 user_id=user_id,
                 app_id=selection["app"],
@@ -862,6 +946,52 @@ def _parse_access_selection(value: str) -> dict[str, str | None]:
     }
 
 
+def _resolve_break_glass_selection(
+    *,
+    grant_selection: object,
+    app_id: object,
+    resource_type: object,
+    resource_id: object,
+    permission: object,
+) -> dict[str, str | None]:
+    """Support both the legacy encoded selection and staged form fields."""
+    if isinstance(grant_selection, str) and grant_selection.strip():
+        return _parse_access_selection(grant_selection)
+    return _parse_break_glass_fields(
+        app_id=app_id,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        permission=permission,
+    )
+
+
+def _parse_break_glass_fields(
+    *,
+    app_id: object,
+    resource_type: object,
+    resource_id: object,
+    permission: object,
+) -> dict[str, str | None]:
+    """Parse staged break-glass fields from HTML forms."""
+    if not isinstance(app_id, str) or not app_id.strip():
+        raise IdentityLifecycleError("Invalid break-glass application selection.")
+    if not isinstance(permission, str) or not permission.strip():
+        raise IdentityLifecycleError("Invalid break-glass permission selection.")
+
+    normalized_resource_type = resource_type.strip() if isinstance(resource_type, str) else ""
+    normalized_resource_id = resource_id.strip() if isinstance(resource_id, str) else ""
+    if bool(normalized_resource_type) != bool(normalized_resource_id):
+        raise IdentityLifecycleError(
+            "Break-glass scoped selections must include both resource type and resource identifier."
+        )
+    return {
+        "app": app_id.strip(),
+        "resource_type": normalized_resource_type or None,
+        "resource_id": normalized_resource_id or None,
+        "permission": permission.strip(),
+    }
+
+
 def _format_access_label(access: dict[str, object]) -> str:
     """Render a user-facing label for a permission grant."""
     app_id = str(access.get("app", ""))
@@ -877,6 +1007,249 @@ def _format_access_label(access: dict[str, object]) -> str:
     if isinstance(resource_type, str) and isinstance(resource_id, str):
         return f"{app_id} {resource_type} {resource_id} ({permission})"
     return f"{app_id}:{permission}"
+
+
+def _humanize_identifier(value: object) -> str:
+    """Turn snake_case or underscored identifiers into short labels."""
+    if not isinstance(value, str) or not value:
+        return ""
+    return value.replace("_", " ").strip().title()
+
+
+def _permission_view_label(view: object) -> str:
+    """Render a user-facing label for permission search views."""
+    labels = {
+        "effective_access": "Effective access",
+        "direct_grants": "Manual grants",
+        "role_derived_access": "Role-derived access",
+        "relationship_derived_access": "Relationship-derived access",
+        "break_glass_grants": "Break-glass grants",
+        "resource_scoped_permissions": "Resource-scoped permissions",
+    }
+    if isinstance(view, str):
+        return labels.get(view, _humanize_identifier(view))
+    return ""
+
+
+def _permission_view_options(views: list[str]) -> list[dict[str, str]]:
+    """Return labeled permission-view options for form controls."""
+    descriptions = {
+        "effective_access": "Deduplicated access after all sources are combined.",
+        "direct_grants": "Durable operator-managed grants only.",
+        "role_derived_access": "Access granted by the current role baseline.",
+        "relationship_derived_access": "Access derived from relationship policy.",
+        "break_glass_grants": "Temporary emergency elevation only.",
+        "resource_scoped_permissions": "Filter to scoped permissions across users.",
+    }
+    return [
+        {
+            "value": view,
+            "label": _permission_view_label(view),
+            "description": descriptions.get(view, ""),
+        }
+        for view in views
+    ]
+
+
+def _build_break_glass_catalog(
+    *,
+    options: list[dict[str, object]],
+    applications: list[dict[str, object]],
+) -> dict[str, object]:
+    """Group allowed break-glass options into an app-first selection model."""
+    app_lookup = {app["app_id"]: str(app["display_name"]) for app in applications}
+    grouped: dict[str, dict[str, object]] = {}
+    for option in options:
+        app_id = str(option.get("app", "")).strip()
+        permission = str(option.get("permission", "")).strip()
+        resource_type = option.get("resource_type")
+        resource_id = option.get("resource_id")
+        if not app_id or not permission:
+            continue
+        app_entry = grouped.setdefault(
+            app_id,
+            {
+                "app_id": app_id,
+                "display_name": app_lookup.get(app_id, app_id),
+                "flat_permissions": [],
+                "resource_types": {},
+            },
+        )
+        if isinstance(resource_type, str) and isinstance(resource_id, str):
+            resource_type_entry = app_entry["resource_types"].setdefault(
+                resource_type,
+                {
+                    "resource_type": resource_type,
+                    "label": _humanize_identifier(resource_type),
+                    "resources": {},
+                },
+            )
+            resource_entry = resource_type_entry["resources"].setdefault(
+                resource_id,
+                {
+                    "resource_id": resource_id,
+                    "label": resource_id,
+                    "permissions": [],
+                },
+            )
+            resource_entry["permissions"].append(permission)
+            resource_entry["permissions"] = sorted(set(resource_entry["permissions"]))
+            continue
+        flat_permissions = list(app_entry["flat_permissions"])
+        flat_permissions.append(permission)
+        app_entry["flat_permissions"] = sorted(set(flat_permissions))
+
+    applications_payload = []
+    for app_id in sorted(grouped):
+        app_entry = grouped[app_id]
+        resource_type_payload = []
+        resource_types = app_entry["resource_types"]
+        for resource_type in sorted(resource_types):
+            resource_entry = resource_types[resource_type]
+            resources_payload = []
+            for resource_id in sorted(resource_entry["resources"]):
+                resources_payload.append(resource_entry["resources"][resource_id])
+            resource_type_payload.append(
+                {
+                    "resource_type": resource_entry["resource_type"],
+                    "label": resource_entry["label"],
+                    "resources": resources_payload,
+                }
+            )
+        applications_payload.append(
+            {
+                "app_id": app_id,
+                "display_name": app_entry["display_name"],
+                "flat_permissions": app_entry["flat_permissions"],
+                "resource_types": resource_type_payload,
+            }
+        )
+    return {
+        "applications": applications_payload,
+        "default_app": applications_payload[0]["app_id"] if applications_payload else "",
+    }
+
+
+def _build_permission_form_catalog(applications: list[dict[str, object]]) -> dict[str, object]:
+    """Group application permissions for the manual-grant form."""
+    payload = []
+    for app in applications:
+        app_id = str(app["app_id"])
+        payload.append(
+            {
+                "app_id": app_id,
+                "display_name": str(app["display_name"]),
+                "legacy_permissions": list(app["legacy_permissions"]),
+                "resource_types": [
+                    {
+                        "resource_type": resource["resource_type"],
+                        "label": _humanize_identifier(resource["resource_type"]),
+                        "permissions": list(resource["permissions"]),
+                        "resource_id_description": resource["resource_id_description"],
+                    }
+                    for resource in app["scoped_resources"]
+                ],
+            }
+        )
+    return {
+        "applications": payload,
+        "default_app": payload[0]["app_id"] if payload else "",
+    }
+
+
+def _compare_modes() -> list[dict[str, object]]:
+    """Return compare-mode metadata for the UI."""
+    return [
+        {
+            "value": "user_vs_user",
+            "label": "User vs user",
+            "description": "Compare two canonical users across profile, access, groups, relationships, and drift.",
+            "left_label": "Left user",
+            "right_label": "Right user",
+            "provider_required": False,
+        },
+        {
+            "value": "user_vs_role_baseline",
+            "label": "User vs role baseline",
+            "description": "Compare one user to the access they should have from a selected role baseline.",
+            "left_label": "User",
+            "right_label": "Role",
+            "provider_required": False,
+        },
+        {
+            "value": "user_vs_provider_linked_state",
+            "label": "User vs provider-linked state",
+            "description": "Compare canonical user state against the last observed provider-linked snapshot.",
+            "left_label": "User",
+            "right_label": "Provider snapshot",
+            "provider_required": True,
+        },
+        {
+            "value": "group_vs_group",
+            "label": "Group vs group",
+            "description": "Compare group metadata, memberships, projection relevance, relationships, and drift.",
+            "left_label": "Left group",
+            "right_label": "Right group",
+            "provider_required": False,
+        },
+        {
+            "value": "effective_access_vs_projection",
+            "label": "Effective access vs projection",
+            "description": "Compare a user’s current effective access to provider projection targets.",
+            "left_label": "User",
+            "right_label": "Projection target set",
+            "provider_required": True,
+        },
+    ]
+
+
+def _summarize_audit_events(audit_events: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Return a compact recent-audit summary for overview and audit pages."""
+    counts: dict[str, int] = {}
+    for event in audit_events:
+        event_type = str(event.get("event_type", "unknown"))
+        counts[event_type] = counts.get(event_type, 0) + 1
+    return [
+        {"event_type": event_type, "count": counts[event_type]}
+        for event_type in sorted(counts, key=lambda item: (-counts[item], item))
+    ]
+
+
+def _overview_workflow_links(*, sync_status: dict[str, object]) -> list[dict[str, str]]:
+    """Return quick links for the overview page."""
+    drift_count = int(sync_status.get("open_drift_count", 0))
+    return [
+        {
+            "label": "Users",
+            "href": url_for("users_page"),
+            "description": "Lookup or create canonical users and open the detail console.",
+        },
+        {
+            "label": "Groups",
+            "href": url_for("groups_page"),
+            "description": "Find groups, edit memberships, and inspect org-unit context.",
+        },
+        {
+            "label": "Permissions",
+            "href": url_for("permissions_page"),
+            "description": "Search access, manage durable grants, and stage break-glass access.",
+        },
+        {
+            "label": "Compare",
+            "href": url_for("compare_page"),
+            "description": "Run side-by-side investigations for users, groups, roles, and providers.",
+        },
+        {
+            "label": "Sync",
+            "href": url_for("sync_page"),
+            "description": f"Review connector health, backlog, and {drift_count} open drift records.",
+        },
+        {
+            "label": "Audit",
+            "href": url_for("audit_log"),
+            "description": "Trace recent operator actions and verify the audit chain.",
+        },
+    ]
 
 
 def _is_api_request() -> bool:

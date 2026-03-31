@@ -5,14 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ page_title }} | identity-lifecycle-lab</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="{{ url_for('static', filename='operator_console.js') }}" defer></script>
   </head>
-  <body class="app-body">
+  <body class="app-body endpoint-{{ request.endpoint or 'unknown' }}">
     <div class="app-shell">
       <aside class="app-sidebar">
-        <div class="brand-block">
+        <div class="sidebar-brand">
           <p class="eyebrow">Identity Lifecycle Lab</p>
           <h1 class="brand-title">IAM Operator Console</h1>
-          <p class="brand-copy">Server-rendered console for identity, access, sync, and audit operations.</p>
+          <p class="brand-copy">Server-rendered console for lookup, investigation, access changes, sync review, and audit evidence.</p>
         </div>
 
         <nav class="sidebar-nav" aria-label="Primary">
@@ -20,25 +21,34 @@
             <a
               class="nav-link{% if request.endpoint in item.endpoints %} is-active{% endif %}"
               href="{{ url_for(item.endpoint) }}"
+              aria-current="{% if request.endpoint in item.endpoints %}page{% else %}false{% endif %}"
             >
-              {{ item.label }}
+              <span class="nav-label">{{ item.label }}</span>
+              <span class="nav-description">{{ item.description }}</span>
             </a>
           {% endfor %}
         </nav>
 
         <div class="sidebar-footer">
-          <a class="text-link" href="{{ url_for('healthz') }}">Health</a>
+          <p class="sidebar-note">Keep changes small, auditable, and reversible.</p>
+          <a class="text-link" href="{{ url_for('healthz') }}">Health check</a>
         </div>
       </aside>
 
       <div class="app-main">
         <header class="page-header">
-          <div>
+          <div class="page-header-copy">
             <p class="page-kicker">Operator Console</p>
-            <h2>{{ page_title }}</h2>
+            <div class="page-title-row">
+              <h2>{{ page_title }}</h2>
+              {% block title_badges %}{% endblock %}
+            </div>
             {% if page_subtitle %}
               <p class="page-subtitle">{{ page_subtitle }}</p>
             {% endif %}
+          </div>
+          <div class="page-actions" aria-label="Page actions">
+            {% block header_actions %}{% endblock %}
           </div>
         </header>
 

@@ -103,6 +103,25 @@ If you prefer the module entry point instead of the installed script:
 python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
 
+## Operator console
+
+The Flask UI is organized as a server-rendered operator console rather than a single dashboard page. The primary navigation is:
+
+- `Overview`: lightweight status, connector posture, queued work, recent audit activity, and workflow entry points
+- `Users`: search-first user lookup with a secondary create-user panel and a dedicated user detail console
+- `Groups`: group lookup, org-unit registry, and membership-management entry points
+- `Permissions`: access search, durable manual grant edits, and separate staged break-glass flow
+- `Compare`: side-by-side comparison workspace for users, groups, roles, provider-linked state, and projection
+- `Sync`: provider reconciliation controls, connector health, backlog, and drift review
+- `Audit`: append-only evidence search plus audit-chain verification
+
+The UI is intentionally lookup-first:
+
+- Overview stays lightweight and does not duplicate every operational table.
+- User and group detail pages keep primary actions obvious and move advanced control-plane state lower on the page.
+- Break-glass uses a staged flow: choose application, then scope if needed, then permission, then duration and request context.
+- Advanced state such as field sources, projection bindings, provider actions, and drift remains visible but does not compete with the primary edit workflow.
+
 ## Interface documentation
 
 The current interface surface is documented explicitly in:

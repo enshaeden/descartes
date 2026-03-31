@@ -1,175 +1,163 @@
 {% extends "base.html" %}
 
+{% block header_actions %}
+  <a class="action-link" href="{{ url_for('users_page') }}">Open users</a>
+  <a class="action-link" href="{{ url_for('permissions_page') }}">Review access</a>
+  <a class="action-link" href="{{ url_for('sync_page') }}">Check sync</a>
+{% endblock %}
+
 {% block content %}
   <section class="metrics-grid">
     <article class="metric-card">
-      <span>Total Users</span>
+      <span>Total users</span>
       <strong>{{ metrics.total_users }}</strong>
-      <p class="metric-note">Canonical identities in the lab.</p>
+      <p class="metric-note">Canonical identities in scope.</p>
     </article>
     <article class="metric-card">
-      <span>Active Users</span>
+      <span>Active users</span>
       <strong>{{ metrics.active_users }}</strong>
-      <p class="metric-note">Currently eligible for access reconciliation.</p>
+      <p class="metric-note">Eligible for baseline reconciliation.</p>
     </article>
     <article class="metric-card">
-      <span>Terminated Users</span>
+      <span>Terminated users</span>
       <strong>{{ metrics.terminated_users }}</strong>
-      <p class="metric-note">Lifecycle state remains auditable.</p>
+      <p class="metric-note">Still visible for evidence and rehire review.</p>
     </article>
     <article class="metric-card">
-      <span>Open Drift</span>
+      <span>Connectors healthy</span>
+      <strong>{{ metrics.connectors_ok }}</strong>
+      <p class="metric-note">{{ metrics.connectors_attention }} need attention.</p>
+    </article>
+    <article class="metric-card">
+      <span>Open drift</span>
       <strong>{{ metrics.open_drift_count }}</strong>
-      <p class="metric-note">Provider mismatches needing review.</p>
+      <p class="metric-note">Provider mismatches still unresolved.</p>
     </article>
     <article class="metric-card">
-      <span>Queued Provider Actions</span>
+      <span>Queued provider actions</span>
       <strong>{{ metrics.queued_provider_actions }}</strong>
-      <p class="metric-note">Pending, processing, or scheduled retries.</p>
+      <p class="metric-note">Pending, processing, or retry scheduled.</p>
     </article>
   </section>
 
-  <section class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Quick Links</h3>
-        <p>Use these routes to jump into the current operator workflows.</p>
-      </div>
-      <div class="pill-row">
-        <a class="link-chip" href="{{ url_for('users_page') }}">Users</a>
-        <a class="link-chip" href="{{ url_for('groups_page') }}">Groups</a>
-        <a class="link-chip" href="{{ url_for('permissions_page') }}">Permissions</a>
-        <a class="link-chip" href="{{ url_for('compare_page') }}">Compare</a>
-        <a class="link-chip" href="{{ url_for('sync_page') }}">Sync</a>
-        <a class="link-chip" href="{{ url_for('audit_log') }}">Audit</a>
-      </div>
-    </article>
+  <section class="page-grid layout-main-aside">
+    <div class="section-stack">
+      <article class="panel">
+        <div class="panel-heading">
+          <h3>Common workflows</h3>
+          <p>Jump directly into the lookup, investigation, and change flows operators use most often.</p>
+        </div>
+        <div class="workflow-grid">
+          {% for link in workflow_links %}
+            <a class="workflow-card" href="{{ link.href }}">
+              <span class="workflow-label">{{ link.label }}</span>
+              <span class="workflow-description">{{ link.description }}</span>
+            </a>
+          {% endfor %}
+        </div>
+      </article>
 
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Provider Health</h3>
-        <p>High-level connector status and recent sync posture.</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Status</th>
-              <th>Users</th>
-              <th>Groups</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for connector in sync_status.connector_health %}
+      <article class="panel">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Connector health</h3>
+            <p>Current connector status with quick operational counts.</p>
+          </div>
+          <a class="text-link" href="{{ url_for('sync_page') }}">Open sync console</a>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
               <tr>
-                <td>{{ connector.provider }}</td>
-                <td><span class="status-pill status-{{ connector.status }}">{{ connector.status }}</span></td>
-                <td>{{ connector.user_count }}</td>
-                <td>{{ connector.group_count }}</td>
+                <th>Provider</th>
+                <th>Status</th>
+                <th>Users</th>
+                <th>Groups</th>
               </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No configured providers.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </article>
-  </section>
+            </thead>
+            <tbody>
+              {% for connector in sync_status.connector_health %}
+                <tr>
+                  <td>{{ connector.provider }}</td>
+                  <td><span class="status-pill status-{{ connector.status }}">{{ connector.status }}</span></td>
+                  <td>{{ connector.user_count }}</td>
+                  <td>{{ connector.group_count }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="4"><div class="empty-state">No configured providers.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </div>
 
-  <section class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Sync Summary</h3>
-        <p>Current sync state and queued provider backlog.</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Direction</th>
-              <th>Status</th>
-              <th>Last Success</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for state in sync_status.sync_states %}
-              <tr>
-                <td>{{ state.provider }}</td>
-                <td>{{ state.direction }}</td>
-                <td><span class="status-pill status-{{ state.status }}">{{ state.status }}</span></td>
-                <td>{{ state.last_success_at or "n/a" }}</td>
-              </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No sync history recorded yet.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Status</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for item in sync_status.provider_action_backlog %}
-              <tr>
-                <td>{{ item.provider }}</td>
-                <td><span class="status-pill status-{{ item.status }}">{{ item.status }}</span></td>
-                <td>{{ item.action_count }}</td>
-              </tr>
-            {% else %}
-              <tr>
-                <td colspan="3"><div class="empty-state">No queued provider actions.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      <a class="text-link" href="{{ url_for('sync_page') }}">Open sync console</a>
-    </article>
+    <div class="section-stack">
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Backlog summary</h3>
+          <p>Use this to decide whether to open Sync or stay in a lookup workflow.</p>
+        </div>
+        <ul class="summary-list">
+          {% for item in sync_status.provider_action_backlog %}
+            <li>
+              <span>{{ item.provider }}</span>
+              <span class="summary-inline">
+                <span class="status-pill status-{{ item.status }}">{{ item.status }}</span>
+                <strong>{{ item.action_count }}</strong>
+              </span>
+            </li>
+          {% else %}
+            <li class="muted">No queued provider actions.</li>
+          {% endfor %}
+        </ul>
+      </article>
 
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Recent Audit</h3>
-        <p>Newest append-only events across lifecycle, permissions, sync, and groups.</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Timestamp</th>
-              <th>Event</th>
-              <th>Actor</th>
-              <th>Subject</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for event in audit_events %}
+      <article class="panel panel-secondary">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Recent audit summary</h3>
+            <p>Newest evidence without turning Overview into a full audit page.</p>
+          </div>
+          <a class="text-link" href="{{ url_for('audit_log') }}">Open audit</a>
+        </div>
+        <ul class="summary-list compact">
+          {% for item in audit_summary[:4] %}
+            <li>
+              <span>{{ item.event_type }}</span>
+              <strong>{{ item.count }}</strong>
+            </li>
+          {% else %}
+            <li class="muted">No recent audit activity.</li>
+          {% endfor %}
+        </ul>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
               <tr>
-                <td>{{ event.occurred_at }}</td>
-                <td>{{ event.event_type }}</td>
-                <td>{{ event.actor }}</td>
-                <td>{{ event.subject_id }}</td>
+                <th>Timestamp</th>
+                <th>Event</th>
+                <th>Actor</th>
               </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No audit events recorded yet.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      <a class="text-link" href="{{ url_for('audit_log') }}">Open audit log</a>
-    </article>
+            </thead>
+            <tbody>
+              {% for event in audit_events[:6] %}
+                <tr>
+                  <td>{{ event.occurred_at }}</td>
+                  <td>{{ event.event_type }}</td>
+                  <td>{{ event.actor }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="3"><div class="empty-state">No audit events recorded yet.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </div>
   </section>
 {% endblock %}

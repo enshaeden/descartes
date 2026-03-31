@@ -1,78 +1,110 @@
 {% extends "base.html" %}
 
+{% block header_actions %}
+  <a class="action-link" href="#audit-filters">Filters</a>
+  <a class="action-link" href="#audit-events">Events</a>
+{% endblock %}
+
 {% block content %}
-  <section class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Audit Verification</h3>
-        <p>Hash-chain validation status for the append-only audit log.</p>
-      </div>
-      <p class="verification {{ 'valid' if audit_status.audit_chain_valid else 'invalid' }}">
-        Audit chain valid: {{ audit_status.audit_chain_valid }}
-      </p>
-      <form class="form-grid columns-2" method="get" action="{{ url_for('audit_log') }}">
-        <label>Limit
-          <input type="number" min="1" max="200" name="limit" value="{{ limit }}">
-        </label>
-        <label>Event Type
-          <input name="event_type" value="{{ filters.event_type }}" placeholder="USER_CREATED">
-        </label>
-        <label>Actor
-          <input name="actor" value="{{ filters.actor }}" placeholder="web.ui">
-        </label>
-        <label>Subject
-          <input name="subject_id" value="{{ filters.subject_id }}" placeholder="u1001">
-        </label>
-        <button type="submit">Refresh</button>
-      </form>
-    </article>
-
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Evidence Notes</h3>
-        <p>Events remain append-only and hash-linked. Use the subject field to pivot back to Users, Groups, Permissions, or Sync workflows.</p>
-      </div>
-      <ul class="compact-list">
-        <li>Profile edits, group edits, manual permission edits, break-glass, sync, and provider actions are all auditable.</li>
-        <li>Filtered results still preserve event order because the underlying log remains immutable.</li>
-      </ul>
-    </article>
-  </section>
-
-  <section class="panel">
-    <div class="panel-heading">
-      <h3>Audit Events</h3>
-      <p>Newest events appear first.</p>
+  <section class="page-grid layout-main-aside">
+    <div class="section-stack">
+      <article id="audit-events" class="panel">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Audit events</h3>
+            <p>Newest events appear first. Use filters to narrow by actor, subject, or event type.</p>
+          </div>
+          <p class="result-count">{{ audit_events|length }} events shown</p>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Timestamp</th>
+                <th>Event</th>
+                <th>Actor</th>
+                <th>Subject</th>
+                <th>Payload</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for event in audit_events %}
+                <tr>
+                  <td>{{ event.event_id }}</td>
+                  <td>{{ event.occurred_at }}</td>
+                  <td>{{ event.event_type }}</td>
+                  <td>{{ event.actor }}</td>
+                  <td>{{ event.subject_id }}</td>
+                  <td><pre>{{ event.payload | tojson(indent=2) }}</pre></td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="6"><div class="empty-state">No audit events matched the current filters.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Timestamp</th>
-            <th>Event</th>
-            <th>Actor</th>
-            <th>Subject</th>
-            <th>Payload</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for event in audit_events %}
-            <tr>
-              <td>{{ event.event_id }}</td>
-              <td>{{ event.occurred_at }}</td>
-              <td>{{ event.event_type }}</td>
-              <td>{{ event.actor }}</td>
-              <td>{{ event.subject_id }}</td>
-              <td><pre>{{ event.payload | tojson(indent=2) }}</pre></td>
-            </tr>
+
+    <aside class="section-stack">
+      <article id="audit-filters" class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Audit verification</h3>
+          <p>Hash-chain validation status for the append-only audit log.</p>
+        </div>
+        <p class="verification {{ 'valid' if audit_status.audit_chain_valid else 'invalid' }}">
+          Audit chain valid: {{ audit_status.audit_chain_valid }}
+        </p>
+        <form class="form-grid compact-form" method="get" action="{{ url_for('audit_log') }}">
+          <label>Limit
+            <input type="number" min="1" max="200" name="limit" value="{{ limit }}">
+          </label>
+          <label>Event type
+            <input name="event_type" value="{{ filters.event_type }}" placeholder="USER_CREATED">
+          </label>
+          <label>Actor
+            <input name="actor" value="{{ filters.actor }}" placeholder="web.ui">
+          </label>
+          <label>Subject
+            <input name="subject_id" value="{{ filters.subject_id }}" placeholder="u1001">
+          </label>
+          <div class="form-actions">
+            <button type="submit">Refresh audit</button>
+          </div>
+        </form>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Recent event mix</h3>
+          <p>Quick summary of the events currently in view.</p>
+        </div>
+        <ul class="summary-list compact">
+          {% for item in audit_summary[:6] %}
+            <li>
+              <span>{{ item.event_type }}</span>
+              <strong>{{ item.count }}</strong>
+            </li>
           {% else %}
-            <tr>
-              <td colspan="6"><div class="empty-state">No audit events matched the current filters.</div></td>
-            </tr>
+            <li class="muted">No events in the current filter window.</li>
           {% endfor %}
-        </tbody>
-      </table>
-    </div>
+        </ul>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Evidence notes</h3>
+          <p>Keep these limits in mind when using the audit log during an investigation.</p>
+        </div>
+        <ul class="compact-list">
+          <li>Events remain append-only and hash-linked.</li>
+          <li>Filtered results preserve ordering because the underlying log remains immutable.</li>
+          <li>Use the subject field to pivot back into the user, group, permissions, or sync workflows.</li>
+        </ul>
+      </article>
+    </aside>
   </section>
 {% endblock %}

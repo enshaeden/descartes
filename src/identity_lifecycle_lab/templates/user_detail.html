@@ -1,21 +1,31 @@
 {% extends "base.html" %}
 
+{% block title_badges %}
+  <span class="status-pill status-{{ state.user.status }}">{{ state.user.status }}</span>
+{% endblock %}
+
+{% block header_actions %}
+  <a class="action-link" href="#profile">Edit profile</a>
+  <a class="action-link" href="#role">Change role</a>
+  <a class="action-link" href="#break-glass">Break-glass</a>
+  <a class="action-link" href="#lifecycle">Lifecycle</a>
+{% endblock %}
+
 {% block content %}
   <nav class="section-nav" aria-label="User sections">
     <a href="#summary">Summary</a>
     <a href="#access">Access</a>
     <a href="#groups">Groups</a>
     <a href="#relationships">Relationships</a>
-    <a href="#linked-identities">Linked Identities</a>
     <a href="#provider-state">Provider State</a>
-    <a href="#drift">Drift</a>
+    <a href="#advanced">Advanced</a>
   </nav>
 
   <section id="summary" class="page-grid two-column">
     <article class="panel">
       <div class="panel-heading">
-        <h3>User Summary</h3>
-        <p>Canonical lifecycle record and current profile values.</p>
+        <h3>User summary</h3>
+        <p>Canonical lifecycle record with quick counts for the most important operator pivots.</p>
       </div>
       <dl class="detail-grid">
         <div>
@@ -23,16 +33,12 @@
           <dd>{{ state.user.user_id }}</dd>
         </div>
         <div>
-          <dt>Status</dt>
-          <dd><span class="status-pill status-{{ state.user.status }}">{{ state.user.status }}</span></dd>
-        </div>
-        <div>
-          <dt>Name</dt>
-          <dd>{{ state.user.name }}</dd>
+          <dt>Role</dt>
+          <dd>{{ state.user.role }}</dd>
         </div>
         <div>
           <dt>Email</dt>
-          <dd>{{ state.user.email or "n/a" }}</dd>
+          <dd>{{ state.user.email or "No email recorded" }}</dd>
         </div>
         <div>
           <dt>Department</dt>
@@ -43,117 +49,149 @@
           <dd>{{ state.user.manager }}</dd>
         </div>
         <div>
-          <dt>Role</dt>
-          <dd>{{ state.user.role }}</dd>
-        </div>
-        <div>
-          <dt>Updated At</dt>
+          <dt>Updated at</dt>
           <dd>{{ state.user.updated_at }}</dd>
         </div>
       </dl>
-    </article>
-
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Edit Profile</h3>
-        <p>Profile edits are audited. Lifecycle changes remain separate and explicit.</p>
-      </div>
-      <form class="form-grid columns-2" method="post" action="{{ url_for('update_user_route', user_id=state.user.user_id) }}">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-        <label>Name
-          <input name="name" value="{{ state.user.name }}" required>
-        </label>
-        <label>Email
-          <input name="email" type="email" value="{{ state.user.email or '' }}">
-        </label>
-        <label>Department
-          <input name="department" value="{{ state.user.department }}" required>
-        </label>
-        <label>Manager
-          <input name="manager" value="{{ state.user.manager }}" required>
-        </label>
-        <label>Role
-          <select name="role" required>
-            {% for role in role_definitions %}
-              <option value="{{ role.role_id }}" {% if role.role_id == state.user.role %}selected{% endif %}>{{ role.role_id }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Actor
-          <input name="actor" value="web.ui">
-        </label>
-        <div class="button-row">
-          <button type="submit">Save Profile</button>
+      <div class="summary-stats">
+        <div class="summary-stat">
+          <span>Effective access</span>
+          <strong>{{ state.effective_access|length }}</strong>
         </div>
-      </form>
-
-      <div class="panel-heading">
-        <h3>Lifecycle</h3>
-        <p>Terminate and reactivate remain explicit operations.</p>
+        <div class="summary-stat">
+          <span>Groups</span>
+          <strong>{{ state.group_memberships|length }}</strong>
+        </div>
+        <div class="summary-stat">
+          <span>Linked identities</span>
+          <strong>{{ state.linked_identities|length }}</strong>
+        </div>
+        <div class="summary-stat">
+          <span>Open drift</span>
+          <strong>{{ state.drift_records|length }}</strong>
+        </div>
       </div>
-      {% if state.user.status == "active" %}
-        <form class="form-grid" method="post" action="{{ url_for('terminate_user_route', user_id=state.user.user_id) }}">
-          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-          <label>Reason
-            <textarea name="reason" required placeholder="employment ended"></textarea>
-          </label>
-          <label>Actor
-            <input name="actor" value="web.ui">
-          </label>
-          <div class="button-row">
-            <button class="danger-button" type="submit">Terminate User</button>
-          </div>
-        </form>
-      {% else %}
-        <form class="form-grid" method="post" action="{{ url_for('reactivate_user_route', user_id=state.user.user_id) }}">
-          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-          <label>Reason
-            <textarea name="reason" required placeholder="rehire approved"></textarea>
-          </label>
-          <label>Actor
-            <input name="actor" value="web.ui">
-          </label>
-          <div class="button-row">
-            <button type="submit">Reactivate User</button>
-          </div>
-        </form>
-      {% endif %}
     </article>
+
+    <div class="section-stack">
+      <article id="profile" class="panel">
+        <div class="panel-heading">
+          <h3>Edit profile</h3>
+          <p>Update canonical profile fields without hiding the user’s current role or lifecycle state.</p>
+        </div>
+        <form class="form-grid columns-2 compact-form" method="post" action="{{ url_for('update_user_route', user_id=state.user.user_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="role" value="{{ state.user.role }}">
+          <label>Name
+            <input name="name" value="{{ state.user.name }}" required>
+          </label>
+          <label>Email
+            <input name="email" type="email" value="{{ state.user.email or '' }}">
+          </label>
+          <label>Department
+            <input name="department" value="{{ state.user.department }}" required>
+          </label>
+          <label>Manager
+            <input name="manager" value="{{ state.user.manager }}" required>
+          </label>
+          <label class="span-2">Actor
+            <input name="actor" value="web.ui">
+          </label>
+          <div class="form-actions span-2">
+            <button type="submit">Save profile</button>
+          </div>
+        </form>
+      </article>
+
+      <article id="role" class="panel">
+        <div class="panel-heading">
+          <h3>Change role</h3>
+          <p>Keep role movement explicit so access reconciliation stays obvious and auditable.</p>
+        </div>
+        <form class="form-grid columns-2 compact-form" method="post" action="{{ url_for('change_role_route', user_id=state.user.user_id) }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label>Current role
+            <input value="{{ state.user.role }}" readonly>
+          </label>
+          <label>New role
+            <select name="new_role" required>
+              {% for role in role_definitions %}
+                <option value="{{ role.role_id }}" {% if role.role_id == state.user.role %}selected{% endif %}>{{ role.role_id }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="span-2">Actor
+            <input name="actor" value="web.ui">
+          </label>
+          <div class="form-actions span-2">
+            <button type="submit">Change role</button>
+          </div>
+        </form>
+      </article>
+
+      <article id="lifecycle" class="panel">
+        <div class="panel-heading">
+          <h3>Lifecycle action</h3>
+          <p>Termination and reactivation stay separate from profile edits.</p>
+        </div>
+        {% if state.user.status == "active" %}
+          <form class="form-grid compact-form" method="post" action="{{ url_for('terminate_user_route', user_id=state.user.user_id) }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <label>Reason
+              <textarea name="reason" required placeholder="employment ended"></textarea>
+            </label>
+            <label>Actor
+              <input name="actor" value="web.ui">
+            </label>
+            <div class="form-actions">
+              <button class="danger-button" type="submit">Terminate user</button>
+            </div>
+          </form>
+        {% else %}
+          <form class="form-grid compact-form" method="post" action="{{ url_for('reactivate_user_route', user_id=state.user.user_id) }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <label>Reason
+              <textarea name="reason" required placeholder="rehire approved"></textarea>
+            </label>
+            <label>Actor
+              <input name="actor" value="web.ui">
+            </label>
+            <div class="form-actions">
+              <button type="submit">Reactivate user</button>
+            </div>
+          </form>
+        {% endif %}
+      </article>
+    </div>
   </section>
 
   <section id="access" class="page-grid two-column">
     <article class="panel">
       <div class="panel-heading">
-        <h3>Active Grants</h3>
-        <p>Raw grants including role, manual, and break-glass sources.</p>
+        <h3>Effective access</h3>
+        <p>Use this view for the answer to “what access does this user currently have?”</p>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap dense-table">
         <table>
           <thead>
             <tr>
-              <th>App</th>
-              <th>Resource Type</th>
-              <th>Resource ID</th>
+              <th>Access</th>
+              <th>Application</th>
+              <th>Scope</th>
               <th>Permission</th>
-              <th>Source</th>
-              <th>Expires</th>
-              <th>Granted By</th>
             </tr>
           </thead>
           <tbody>
-            {% for grant in state.active_grants %}
+            {% for access in state.effective_access %}
               <tr>
-                <td>{{ grant.app }}</td>
-                <td>{{ grant.resource_type or "n/a" }}</td>
-                <td>{{ grant.resource_id or "n/a" }}</td>
-                <td>{{ grant.permission }}</td>
-                <td>{{ grant.source }}</td>
-                <td>{{ grant.expires_at or "n/a" }}</td>
-                <td>{{ grant.granted_by or "n/a" }}</td>
+                <td>{{ access_label(access) }}</td>
+                <td>{{ access.app }}</td>
+                <td>{{ access.resource_type ~ " " ~ access.resource_id if access.resource_type and access.resource_id else "App level" }}</td>
+                <td>{{ access.permission }}</td>
               </tr>
             {% else %}
               <tr>
-                <td colspan="7"><div class="empty-state">No active grants.</div></td>
+                <td colspan="4"><div class="empty-state">No effective access.</div></td>
               </tr>
             {% endfor %}
           </tbody>
@@ -161,76 +199,122 @@
       </div>
     </article>
 
-    <article class="panel">
+    <article id="break-glass" class="panel">
       <div class="panel-heading">
-        <h3>Effective Access</h3>
-        <p>Deduplicated access after role, manual, break-glass, and relationship sources are combined.</p>
+        <h3>Break-glass access</h3>
+        <p>Choose the application first, then narrow the scoped option only if the policy allows it.</p>
       </div>
-      <ul class="compact-list">
-        {% for access in state.effective_access %}
-          <li>{{ access_label(access) }}</li>
-        {% else %}
-          <li class="muted">No effective access.</li>
-        {% endfor %}
-      </ul>
-
-      <div class="panel-heading">
-        <h3>Relationship-Derived Access</h3>
-        <p>Access produced from the relationship graph.</p>
-      </div>
-      <ul class="compact-list">
-        {% for access in state.relationship_derived_access %}
-          <li>{{ access_label(access) }} via {{ access.relationship.relation }}</li>
-        {% else %}
-          <li class="muted">No relationship-derived access.</li>
-        {% endfor %}
-      </ul>
-
-      <div class="panel-heading">
-        <h3>Break-Glass</h3>
-        <p>Emergency elevation with policy-enforced expiry.</p>
-      </div>
-      <form class="form-grid" method="post" action="{{ url_for('grant_break_glass_route') }}">
+      <form class="form-grid compact-form" method="post" action="{{ url_for('grant_break_glass_route') }}" data-break-glass-picker>
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="return_to" value="{{ url_for('user_detail', user_id=state.user.user_id) }}">
         <input type="hidden" name="user_id" value="{{ state.user.user_id }}">
-        <label>Emergency Grant
-          <select name="grant_selection" required>
-            {% for option in break_glass_options %}
-              <option value="{{ encoded_access_value(option) }}">{{ access_label(option) }}</option>
+        <label>Application
+          <select name="app_id" data-break-glass="app" required>
+            <option value="">Select application</option>
+            {% for app in break_glass_catalog.applications %}
+              <option value="{{ app.app_id }}" {% if loop.first %}selected{% endif %}>{{ app.display_name }} ({{ app.app_id }})</option>
             {% endfor %}
           </select>
         </label>
+        <label>Resource type
+          <select name="resource_type" data-break-glass="resource-type">
+            <option value="">App-level permission</option>
+            {% for app in break_glass_catalog.applications %}
+              {% for resource_type in app.resource_types %}
+                <option value="{{ resource_type.resource_type }}" data-app="{{ app.app_id }}">{{ resource_type.label }}</option>
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </label>
+        <label>Resource
+          <select name="resource_id" data-break-glass="resource">
+            <option value="">Select resource</option>
+            {% for app in break_glass_catalog.applications %}
+              {% for resource_type in app.resource_types %}
+                {% for resource in resource_type.resources %}
+                  <option
+                    value="{{ resource.resource_id }}"
+                    data-app="{{ app.app_id }}"
+                    data-resource-type="{{ resource_type.resource_type }}"
+                  >
+                    {{ resource.label }}
+                  </option>
+                {% endfor %}
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </label>
+        <label>Permission
+          <select name="permission" data-break-glass="permission" required>
+            <option value="">Select permission</option>
+            {% for app in break_glass_catalog.applications %}
+              {% for permission in app.flat_permissions %}
+                <option value="{{ permission }}" data-app="{{ app.app_id }}" data-resource-type="" data-resource-id="">
+                  {{ permission }}
+                </option>
+              {% endfor %}
+              {% for resource_type in app.resource_types %}
+                {% for resource in resource_type.resources %}
+                  {% for permission in resource.permissions %}
+                    <option
+                      value="{{ permission }}"
+                      data-app="{{ app.app_id }}"
+                      data-resource-type="{{ resource_type.resource_type }}"
+                      data-resource-id="{{ resource.resource_id }}"
+                    >
+                      {{ permission }}
+                    </option>
+                  {% endfor %}
+                {% endfor %}
+              {% endfor %}
+            {% endfor %}
+          </select>
+        </label>
+        <p class="field-help span-2" data-break-glass-status>Allowed break-glass options are narrowed by application and scope.</p>
         <label>Duration (hours)
           <input type="number" min="1" max="{{ break_glass_max_hours }}" name="hours" value="1" required>
         </label>
-        <label>Requested By
+        <label>Requested by
           <input name="requested_by" required placeholder="incident.commander">
         </label>
-        <label>Reason
+        <label class="span-2">Reason
           <textarea name="reason" required placeholder="P1 identity outage"></textarea>
         </label>
-        <label>Actor
+        <label class="span-2">Actor
           <input name="actor" value="web.ui">
         </label>
-        <div class="button-row">
-          <button type="submit">Grant Break-Glass</button>
+        <div class="form-actions span-2">
+          <button type="submit">Grant break-glass</button>
         </div>
       </form>
+
+      <div class="panel-heading subheading">
+        <h4>Current temporary grants</h4>
+        <p>Only active break-glass grants appear here.</p>
+      </div>
+      <ul class="compact-list">
+        {% for grant in state.active_grants if grant.source == "break_glass" %}
+          <li>{{ access_label(grant) }} until {{ grant.expires_at or "n/a" }}</li>
+        {% else %}
+          <li class="muted">No active break-glass grants.</li>
+        {% endfor %}
+      </ul>
     </article>
   </section>
 
   <section id="groups" class="panel">
-    <div class="panel-heading">
-      <h3>Group Memberships</h3>
-      <p>Direct group memberships currently attached to this user.</p>
+    <div class="toolbar">
+      <div class="panel-heading">
+        <h3>Group memberships</h3>
+        <p>Direct memberships connected to this user.</p>
+      </div>
+      <p class="result-count">{{ state.group_memberships|length }} memberships</p>
     </div>
-    <div class="table-wrap">
+    <div class="table-wrap dense-table">
       <table>
         <thead>
           <tr>
             <th>Group</th>
-            <th>Member Type</th>
             <th>Source</th>
             <th>Provider</th>
           </tr>
@@ -239,13 +323,12 @@
           {% for membership in state.group_memberships %}
             <tr>
               <td><a class="text-link" href="{{ url_for('group_detail', group_id=membership.group_id) }}">{{ membership.group_id }}</a></td>
-              <td>{{ membership.member_type }}</td>
               <td>{{ membership.source }}</td>
-              <td>{{ membership.provider or "n/a" }}</td>
+              <td>{{ membership.provider or "Canonical" }}</td>
             </tr>
           {% else %}
             <tr>
-              <td colspan="4"><div class="empty-state">No group memberships.</div></td>
+              <td colspan="3"><div class="empty-state">No group memberships.</div></td>
             </tr>
           {% endfor %}
         </tbody>
@@ -256,8 +339,8 @@
   <section id="relationships" class="page-grid two-column">
     <article class="panel">
       <div class="panel-heading">
-        <h3>Outgoing Relationships</h3>
-        <p>Tuples where this user is the subject.</p>
+        <h3>Outgoing relationships</h3>
+        <p>Relationships where this user is the subject.</p>
       </div>
       <ul class="compact-list">
         {% for relationship in state.relationships %}
@@ -270,8 +353,8 @@
 
     <article class="panel">
       <div class="panel-heading">
-        <h3>Incoming Relationships</h3>
-        <p>Tuples where this user is the object.</p>
+        <h3>Incoming relationships</h3>
+        <p>Relationships where this user is the object.</p>
       </div>
       <ul class="compact-list">
         {% for relationship in state.inverse_relationships %}
@@ -283,20 +366,20 @@
     </article>
   </section>
 
-  <section id="linked-identities" class="page-grid two-column">
+  <section id="provider-state" class="page-grid two-column">
     <article class="panel">
       <div class="panel-heading">
-        <h3>Linked Identities</h3>
-        <p>Provider accounts attached to this canonical identity.</p>
+        <h3>Linked identities</h3>
+        <p>Provider accounts currently linked to this canonical record.</p>
       </div>
-      <div class="table-wrap">
+      <div class="table-wrap dense-table">
         <table>
           <thead>
             <tr>
               <th>Provider</th>
               <th>External ID</th>
               <th>Status</th>
-              <th>Last Synced</th>
+              <th>Last synced</th>
             </tr>
           </thead>
           <tbody>
@@ -319,112 +402,17 @@
 
     <article class="panel">
       <div class="panel-heading">
-        <h3>Field Authority</h3>
-        <p>Authoritative source decisions for canonical profile fields.</p>
+        <h3>Provider sync state</h3>
+        <p>Recent status for the providers currently linked to this user.</p>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Field</th>
-              <th>Source</th>
-              <th>Value</th>
-              <th>Observed At</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for source in state.field_sources %}
-              <tr>
-                <td>{{ source.field_name }}</td>
-                <td>{{ source.source }}</td>
-                <td>{{ source.source_value or "n/a" }}</td>
-                <td>{{ source.observed_at }}</td>
-              </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No field authority decisions recorded.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </article>
-  </section>
-
-  <section id="provider-state" class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Projection Bindings</h3>
-        <p>Outbound provider targets generated from canonical state.</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Target</th>
-              <th>Status</th>
-              <th>Binding Key</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for binding in state.projection_bindings %}
-              <tr>
-                <td>{{ binding.provider }}</td>
-                <td>{{ binding.target_type }} {{ binding.target_id }}</td>
-                <td><span class="status-pill status-{{ binding.status }}">{{ binding.status }}</span></td>
-                <td>{{ binding.binding_key }}</td>
-              </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No projection bindings recorded.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-    </article>
-
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Provider Actions and Sync State</h3>
-        <p>Queued/completed provider actions and linked sync history.</p>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Provider</th>
-              <th>Action</th>
-              <th>Status</th>
-              <th>Attempts</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for action in state.provider_actions %}
-              <tr>
-                <td>{{ action.provider }}</td>
-                <td>{{ action.action_type }}</td>
-                <td><span class="status-pill status-{{ action.status }}">{{ action.status }}</span></td>
-                <td>{{ action.attempt_count }}</td>
-              </tr>
-            {% else %}
-              <tr>
-                <td colspan="4"><div class="empty-state">No provider actions recorded for this user.</div></td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="table-wrap">
+      <div class="table-wrap dense-table">
         <table>
           <thead>
             <tr>
               <th>Provider</th>
               <th>Direction</th>
               <th>Status</th>
-              <th>Last Success</th>
+              <th>Last success</th>
             </tr>
           </thead>
           <tbody>
@@ -446,38 +434,172 @@
     </article>
   </section>
 
-  <section id="drift" class="panel">
-    <div class="panel-heading">
-      <h3>Drift</h3>
-      <p>Open or resolved provider drift affecting this user or their projected targets.</p>
+  <section id="advanced" class="page-grid two-column">
+    <div class="section-stack">
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Active grants</h3>
+          <p>Raw grant records, including manual and break-glass sources.</p>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Access</th>
+                <th>Source</th>
+                <th>Expires</th>
+                <th>Granted by</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for grant in state.active_grants %}
+                <tr>
+                  <td>{{ access_label(grant) }}</td>
+                  <td>{{ grant.source }}</td>
+                  <td>{{ grant.expires_at or "n/a" }}</td>
+                  <td>{{ grant.granted_by or "n/a" }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="4"><div class="empty-state">No active grants.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Field sources</h3>
+          <p>Advanced field-authority detail for profile sourcing and reconciliation.</p>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Field</th>
+                <th>Source</th>
+                <th>Value</th>
+                <th>Observed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for source in state.field_sources %}
+                <tr>
+                  <td>{{ source.field_name }}</td>
+                  <td>{{ source.source }}</td>
+                  <td>{{ source.source_value or "n/a" }}</td>
+                  <td>{{ source.observed_at }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="4"><div class="empty-state">No field authority decisions recorded.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Provider</th>
-            <th>Kind</th>
-            <th>Status</th>
-            <th>Entity</th>
-            <th>Detected</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for drift in state.drift_records %}
-            <tr>
-              <td>{{ drift.provider }}</td>
-              <td>{{ drift.drift_kind }}</td>
-              <td><span class="status-pill status-{{ drift.status }}">{{ drift.status }}</span></td>
-              <td>{{ drift.entity_id }}</td>
-              <td>{{ drift.detected_at }}</td>
-            </tr>
+
+    <div class="section-stack">
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Provider control-plane state</h3>
+          <p>Projection bindings and queued provider actions are visible here but kept out of the primary workflow.</p>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Target</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for binding in state.projection_bindings %}
+                <tr>
+                  <td>{{ binding.provider }}</td>
+                  <td>{{ binding.target_type }} {{ binding.target_id }}</td>
+                  <td><span class="status-pill status-{{ binding.status }}">{{ binding.status }}</span></td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="3"><div class="empty-state">No projection bindings recorded.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Action</th>
+                <th>Status</th>
+                <th>Attempts</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for action in state.provider_actions %}
+                <tr>
+                  <td>{{ action.provider }}</td>
+                  <td>{{ action.action_type }}</td>
+                  <td><span class="status-pill status-{{ action.status }}">{{ action.status }}</span></td>
+                  <td>{{ action.attempt_count }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="4"><div class="empty-state">No provider actions recorded for this user.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Derived access and drift</h3>
+          <p>Keep these details accessible for investigation without giving them equal weight with primary actions.</p>
+        </div>
+        <ul class="compact-list">
+          {% for access in state.relationship_derived_access %}
+            <li>{{ access_label(access) }} via {{ access.relationship.relation }}</li>
           {% else %}
-            <tr>
-              <td colspan="5"><div class="empty-state">No drift records for this user.</div></td>
-            </tr>
+            <li class="muted">No relationship-derived access.</li>
           {% endfor %}
-        </tbody>
-      </table>
+        </ul>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Kind</th>
+                <th>Status</th>
+                <th>Entity</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for drift in state.drift_records %}
+                <tr>
+                  <td>{{ drift.provider }}</td>
+                  <td>{{ drift.drift_kind }}</td>
+                  <td><span class="status-pill status-{{ drift.status }}">{{ drift.status }}</span></td>
+                  <td>{{ drift.entity_id }}</td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="4"><div class="empty-state">No drift records for this user.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
   </section>
 {% endblock %}

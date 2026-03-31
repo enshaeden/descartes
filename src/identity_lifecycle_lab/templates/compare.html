@@ -1,39 +1,88 @@
 {% extends "base.html" %}
 
+{% block header_actions %}
+  <a class="action-link" href="#compare-setup">Set up comparison</a>
+  {% if comparison %}
+    <a class="action-link" href="#compare-results">View results</a>
+  {% endif %}
+{% endblock %}
+
 {% block content %}
-  <section class="panel">
+  <section id="compare-setup" class="panel">
     <div class="panel-heading">
-      <h3>Compare Workflow</h3>
-      <p>Use IDs from Users, Groups, or Roles. Provider is only required for provider-linked and projection modes.</p>
+      <h3>Comparison setup</h3>
+      <p>Pick a mode first so the left and right selectors match the question you are trying to answer.</p>
     </div>
-    <form class="form-grid columns-2" method="get" action="{{ url_for('compare_page') }}">
-      <label>Mode
-        <select name="mode" required>
-          <option value="">Select mode</option>
-          <option value="user_vs_user" {% if mode == "user_vs_user" %}selected{% endif %}>user vs user</option>
-          <option value="user_vs_role_baseline" {% if mode == "user_vs_role_baseline" %}selected{% endif %}>user vs role baseline</option>
-          <option value="user_vs_provider_linked_state" {% if mode == "user_vs_provider_linked_state" %}selected{% endif %}>user vs provider-linked state</option>
-          <option value="group_vs_group" {% if mode == "group_vs_group" %}selected{% endif %}>group vs group</option>
-          <option value="effective_access_vs_projection" {% if mode == "effective_access_vs_projection" %}selected{% endif %}>effective access vs projection</option>
-        </select>
-      </label>
-      <label>Left Selector
-        <input list="compare-left-options" name="left_id" value="{{ request.args.get('left_id', '') }}" placeholder="u1001">
-      </label>
-      <label>Right Selector
-        <input list="compare-right-options" name="right_id" value="{{ request.args.get('right_id', '') }}" placeholder="u1002 or platform_engineer">
-      </label>
-      <label>Provider
-        <select name="provider">
-          <option value="">None</option>
-          {% for provider in providers %}
-            <option value="{{ provider }}" {% if request.args.get('provider') == provider %}selected{% endif %}>{{ provider }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <div class="button-row">
-        <button type="submit">Compare</button>
-        <a class="link-chip" href="{{ url_for('compare_page') }}">Reset</a>
+    <form class="section-stack" method="get" action="{{ url_for('compare_page') }}">
+      <div class="compare-mode-grid">
+        {% for option in compare_modes %}
+          <label class="mode-card">
+            <input type="radio" name="mode" value="{{ option.value }}" {% if option.value == mode %}checked{% endif %}>
+            <span class="mode-title">{{ option.label }}</span>
+            <span class="mode-copy">{{ option.description }}</span>
+          </label>
+        {% endfor %}
+      </div>
+
+      <div class="page-grid equal">
+        <article class="panel panel-secondary compare-selector-panel">
+          <div class="panel-heading">
+            <h3>{{ active_compare_mode.left_label if active_compare_mode else "Left selector" }}</h3>
+            <p>Use a user, group, or role identifier that matches the selected mode.</p>
+          </div>
+          <label>
+            <span class="field-label">Left selector</span>
+            <input list="compare-left-options" name="left_id" value="{{ request.args.get('left_id', '') }}" placeholder="u1001">
+          </label>
+        </article>
+
+        <article class="panel panel-secondary compare-selector-panel">
+          <div class="panel-heading">
+            <h3>{{ active_compare_mode.right_label if active_compare_mode else "Right selector" }}</h3>
+            <p>Use the right-side entity for the mode, or leave provider-specific modes to the provider selector.</p>
+          </div>
+          <label>
+            <span class="field-label">Right selector</span>
+            <input list="compare-right-options" name="right_id" value="{{ request.args.get('right_id', '') }}" placeholder="u1002 or platform_engineer">
+          </label>
+        </article>
+      </div>
+
+      <div class="page-grid equal">
+        <article class="panel panel-secondary">
+          <div class="panel-heading">
+            <h3>Provider selector</h3>
+            <p>Required only for provider-linked and projection modes.</p>
+          </div>
+          <label>
+            <span class="field-label">Provider</span>
+            <select name="provider">
+              <option value="">None</option>
+              {% for provider in providers %}
+                <option value="{{ provider }}" {% if request.args.get('provider') == provider %}selected{% endif %}>{{ provider }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </article>
+
+        <article class="panel panel-secondary">
+          <div class="panel-heading">
+            <h3>Mode guidance</h3>
+            <p>Keep the compare tool focused on the question at hand.</p>
+          </div>
+          <ul class="compact-list">
+            <li><strong>User vs user:</strong> compare two people side by side.</li>
+            <li><strong>User vs role baseline:</strong> compare actual access to intended role access.</li>
+            <li><strong>User vs provider-linked state:</strong> compare canonical state to an external provider snapshot.</li>
+            <li><strong>Group vs group:</strong> compare metadata, membership, and projection relevance.</li>
+            <li><strong>Effective access vs projection:</strong> compare desired access to provider projection targets.</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit">Run comparison</button>
+        <a class="button-link secondary-button" href="{{ url_for('compare_page') }}">Reset</a>
       </div>
     </form>
 
@@ -59,39 +108,41 @@
   </section>
 
   {% if comparison %}
-    <section class="page-grid two-column">
-      <article class="panel">
-        <div class="panel-heading">
-          <h3>Left</h3>
-          <p>{{ comparison.left.type }}</p>
-        </div>
-        <pre>{{ comparison.left.summary | tojson(indent=2) }}</pre>
-      </article>
-      <article class="panel">
-        <div class="panel-heading">
-          <h3>Right</h3>
-          <p>{{ comparison.right.type }}</p>
-        </div>
-        <pre>{{ comparison.right.summary | tojson(indent=2) }}</pre>
-      </article>
-    </section>
+    <section id="compare-results" class="section-stack">
+      <section class="page-grid equal">
+        <article class="panel">
+          <div class="panel-heading">
+            <h3>Left side</h3>
+            <p>{{ comparison.left.type }}</p>
+          </div>
+          <pre>{{ comparison.left.summary | tojson(indent=2) }}</pre>
+        </article>
+        <article class="panel">
+          <div class="panel-heading">
+            <h3>Right side</h3>
+            <p>{{ comparison.right.type }}</p>
+          </div>
+          <pre>{{ comparison.right.summary | tojson(indent=2) }}</pre>
+        </article>
+      </section>
 
-    <section class="section-stack">
       {% for section_name, section in {
         "Attributes": comparison.attributes,
         "Permissions": comparison.permissions,
         "Groups": comparison.groups,
         "Relationships": comparison.relationships,
-        "Drift": comparison.drift,
+        "Differences in Drift": comparison.drift,
       }.items() %}
         <article class="panel">
-          <div class="panel-heading">
-            <h3>{{ section_name }}</h3>
-            <p>Shared and exclusive items for the selected comparison mode.</p>
+          <div class="toolbar">
+            <div class="panel-heading">
+              <h3>{{ section_name }}</h3>
+              <p>Structured output split into shared items, left-only items, right-only items, and explicit differences.</p>
+            </div>
           </div>
           <div class="diff-grid">
             <div class="diff-column">
-              <h4>Only on Left</h4>
+              <h4>Only on left ({{ section.only_left|length }})</h4>
               <ul>
                 {% for item in section.only_left %}
                   <li>{{ item.label or item.field ~ ": " ~ item.value }}</li>
@@ -101,7 +152,7 @@
               </ul>
             </div>
             <div class="diff-column">
-              <h4>Shared</h4>
+              <h4>Shared ({{ section.shared|length }})</h4>
               <ul>
                 {% for item in section.shared %}
                   <li>{{ item.label or item.field ~ ": " ~ item.value }}</li>
@@ -111,7 +162,7 @@
               </ul>
             </div>
             <div class="diff-column">
-              <h4>Only on Right</h4>
+              <h4>Only on right ({{ section.only_right|length }})</h4>
               <ul>
                 {% for item in section.only_right %}
                   <li>{{ item.label or item.field ~ ": " ~ item.value }}</li>
@@ -121,7 +172,7 @@
               </ul>
             </div>
             <div class="diff-column">
-              <h4>Mismatched</h4>
+              <h4>Differences ({{ section.mismatched|length }})</h4>
               <ul>
                 {% for item in section.mismatched %}
                   <li>{{ item.field }}: left={{ item.left }}, right={{ item.right }}</li>
@@ -133,20 +184,6 @@
           </div>
         </article>
       {% endfor %}
-    </section>
-  {% else %}
-    <section class="panel">
-      <div class="panel-heading">
-        <h3>Mode Guide</h3>
-        <p>Use the compare modes to answer different IAM questions.</p>
-      </div>
-      <ul class="compact-list">
-        <li>`user_vs_user`: compare profile fields, effective access, memberships, relationships, and drift.</li>
-        <li>`user_vs_role_baseline`: compare actual effective access against a selected role baseline.</li>
-        <li>`user_vs_provider_linked_state`: compare canonical profile state against the last linked provider snapshot.</li>
-        <li>`group_vs_group`: compare metadata, members, projection relevance, relationships, and drift.</li>
-        <li>`effective_access_vs_projection`: compare a user’s current effective access and observed provider bindings against desired projection targets.</li>
-      </ul>
     </section>
   {% endif %}
 {% endblock %}

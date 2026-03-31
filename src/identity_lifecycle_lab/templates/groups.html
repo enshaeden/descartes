@@ -1,305 +1,312 @@
 {% extends "base.html" %}
 
+{% block header_actions %}
+  <a class="action-link" href="#group-search">Search</a>
+  <a class="action-link" href="#create-group">Create group</a>
+  <a class="action-link" href="#org-units">Org units</a>
+{% endblock %}
+
 {% block content %}
-  <section class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Group Filters</h3>
-        <p>Search canonical and provider-mapped groups by ID, name, provider, source, or org unit.</p>
-      </div>
-      <form class="form-grid columns-2" method="get" action="{{ url_for('groups_page') }}">
-        <input type="hidden" name="per_page" value="{{ results.pagination.per_page or 25 }}">
-        {% if org_unit_state %}
-          <input type="hidden" name="edit_org_unit" value="{{ org_unit_state.org_unit.org_unit_id }}">
-        {% endif %}
-        <label>Group ID
-          <input name="group_id" value="{{ results.filters.group_id or '' }}" placeholder="approval_managers">
-        </label>
-        <label>Name
-          <input name="name" value="{{ results.filters.name or '' }}" placeholder="Approval Managers">
-        </label>
-        <label>Provider
-          <input name="provider" value="{{ results.filters.provider or '' }}" placeholder="okta">
-        </label>
-        <label>Source
-          <input name="source" value="{{ results.filters.source or '' }}" placeholder="manual">
-        </label>
-        <label>Org Unit
-          <input name="org_unit" value="{{ results.filters.org_unit or '' }}" placeholder="engineering">
-        </label>
-        <div class="button-row">
-          <button type="submit">Search</button>
-          <a class="link-chip" href="{{ url_for('groups_page') }}">Reset</a>
+  <section class="page-grid layout-main-aside">
+    <div class="section-stack">
+      <article id="group-search" class="panel">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Group lookup</h3>
+            <p>Search canonical and provider-managed groups before opening the membership console.</p>
+          </div>
+          <p class="result-count">{{ results.result_count }} matched of {{ results.total_count }} total groups</p>
         </div>
-      </form>
-    </article>
+        <form class="form-grid columns-4 compact-form" method="get" action="{{ url_for('groups_page') }}">
+          <input type="hidden" name="per_page" value="{{ results.pagination.per_page or 25 }}">
+          {% if org_unit_state %}
+            <input type="hidden" name="edit_org_unit" value="{{ org_unit_state.org_unit.org_unit_id }}">
+          {% endif %}
+          <label>Group ID
+            <input name="group_id" value="{{ results.filters.group_id or '' }}" placeholder="approval_managers">
+          </label>
+          <label>Name
+            <input name="name" value="{{ results.filters.name or '' }}" placeholder="Approval Managers">
+          </label>
+          <label>Provider
+            <select name="provider">
+              <option value="">Any provider</option>
+              {% for provider in provider_filters %}
+                <option value="{{ provider }}" {% if results.filters.provider == provider %}selected{% endif %}>{{ provider }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Source
+            <input name="source" value="{{ results.filters.source or '' }}" placeholder="manual">
+          </label>
+          <label>Org unit
+            <input name="org_unit" value="{{ results.filters.org_unit or '' }}" placeholder="engineering">
+          </label>
+          <div class="form-actions span-4">
+            <button type="submit">Search groups</button>
+            <a class="button-link secondary-button" href="{{ url_for('groups_page') }}">Reset</a>
+          </div>
+        </form>
+      </article>
 
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Create Canonical Group</h3>
-        <p>Create a manually managed group that can hold direct members and nested groups.</p>
-      </div>
-      <form class="form-grid columns-2" method="post" action="{{ url_for('create_group_route') }}">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-        <label>Group ID
-          <input name="group_id" required placeholder="identity_reviewers">
-        </label>
-        <label>Name
-          <input name="name" required placeholder="Identity Reviewers">
-        </label>
-        <label>Description
-          <textarea name="description" placeholder="Operators responsible for periodic access review."></textarea>
-        </label>
-        <label>Org Unit
-          <select name="org_unit_id">
-            <option value="">None</option>
-            {% for org_unit in org_units %}
-              <option value="{{ org_unit.org_unit_id }}">{{ org_unit.name }} ({{ org_unit.org_unit_id }})</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Source
-          <input name="source" value="manual">
-        </label>
-        <label>Actor
-          <input name="actor" value="web.ui">
-        </label>
-        <div class="button-row">
-          <button type="submit">Create Group</button>
+      <article class="panel">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Group results</h3>
+            <p>Open a group to manage direct members, nested groups, mappings, and projection context.</p>
+          </div>
+          <p class="result-count">
+            Showing {{ results.pagination.start_index }}-{{ results.pagination.end_index }}
+            of {{ results.result_count }}
+          </p>
         </div>
-      </form>
-    </article>
-  </section>
-
-  <section id="org-units" class="page-grid two-column">
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Create Org Unit</h3>
-        <p>Create control-plane-managed org units directly from the UI.</p>
-      </div>
-      <form class="form-grid columns-2" method="post" action="{{ url_for('create_org_unit_route') }}">
-        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-        <label>Name
-          <input name="name" required placeholder="Engineering">
-        </label>
-        <label>Parent Org Unit
-          <select name="parent_org_unit_id">
-            <option value="">None</option>
-            {% for org_unit in org_units %}
-              <option value="{{ org_unit.org_unit_id }}">{{ org_unit.name }} ({{ org_unit.org_unit_id }})</option>
-            {% endfor %}
-          </select>
-        </label>
-        <label>Source
-          <input name="source" value="manual">
-        </label>
-        <label>Actor
-          <input name="actor" value="web.ui">
-        </label>
-        <div class="button-row">
-          <button type="submit">Create Org Unit</button>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th>Provider</th>
+                <th>Org unit</th>
+                <th>Members</th>
+                <th>Operational state</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for group in results.groups %}
+                <tr>
+                  <td>
+                    <div class="cell-stack">
+                      <strong>{{ group.name }}</strong>
+                      <span class="table-subline">{{ group.group_id }}</span>
+                      <span class="table-subline">{{ group.source }}</span>
+                    </div>
+                  </td>
+                  <td>{{ group.provider or "Canonical" }}</td>
+                  <td>{{ group.org_unit_name or group.org_unit_id or "None" }}</td>
+                  <td>{{ group.direct_user_members }} users, {{ group.nested_group_members }} groups</td>
+                  <td>{{ group.projection_rule_count }} projection rules, {{ group.open_drift_count }} drift</td>
+                  <td><a class="text-link" href="{{ url_for('group_detail', group_id=group.group_id) }}">Open detail</a></td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="6"><div class="empty-state">No groups matched the current filters.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
         </div>
-      </form>
-    </article>
-
-    <article class="panel">
-      <div class="panel-heading">
-        <h3>Selected Org Unit</h3>
-        <p>Edit canonical org unit metadata. Provider-managed org units remain read-only.</p>
-      </div>
-      {% if org_unit_state %}
-        <dl class="detail-grid">
-          <div>
-            <dt>Org Unit ID</dt>
-            <dd>{{ org_unit_state.org_unit.org_unit_id }}</dd>
-          </div>
-          <div>
-            <dt>Name</dt>
-            <dd>{{ org_unit_state.org_unit.name }}</dd>
-          </div>
-          <div>
-            <dt>Parent</dt>
-            <dd>{{ org_unit_state.parent_org_unit.name if org_unit_state.parent_org_unit else "None" }}</dd>
-          </div>
-          <div>
-            <dt>Provider</dt>
-            <dd>{{ org_unit_state.org_unit.provider or "canonical" }}</dd>
-          </div>
-          <div>
-            <dt>Source</dt>
-            <dd>{{ org_unit_state.org_unit.source }}</dd>
-          </div>
-          <div>
-            <dt>Editable</dt>
-            <dd>{{ "yes" if org_unit_state.is_editable else "no" }}</dd>
-          </div>
-        </dl>
-
-        {% if org_unit_state.is_editable %}
-          <form class="form-grid columns-2 top-gap" method="post" action="{{ url_for('update_org_unit_route', org_unit_id=org_unit_state.org_unit.org_unit_id) }}">
-            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-            <label>Name
-              <input name="name" value="{{ org_unit_state.org_unit.name }}" required>
-            </label>
-            <label>Parent Org Unit
-              <select name="parent_org_unit_id">
-                <option value="">None</option>
-                {% for org_unit in org_units %}
-                  {% if org_unit.org_unit_id != org_unit_state.org_unit.org_unit_id %}
-                    <option value="{{ org_unit.org_unit_id }}" {% if org_unit.org_unit_id == org_unit_state.org_unit.parent_org_unit_id %}selected{% endif %}>
-                      {{ org_unit.name }} ({{ org_unit.org_unit_id }})
-                    </option>
-                  {% endif %}
+        <div class="pagination-bar">
+          <form class="inline-fields pagination-form" method="get" action="{{ url_for('groups_page') }}">
+            <input type="hidden" name="group_id" value="{{ results.filters.group_id or '' }}">
+            <input type="hidden" name="name" value="{{ results.filters.name or '' }}">
+            <input type="hidden" name="provider" value="{{ results.filters.provider or '' }}">
+            <input type="hidden" name="source" value="{{ results.filters.source or '' }}">
+            <input type="hidden" name="org_unit" value="{{ results.filters.org_unit or '' }}">
+            {% if org_unit_state %}
+              <input type="hidden" name="edit_org_unit" value="{{ org_unit_state.org_unit.org_unit_id }}">
+            {% endif %}
+            <label class="inline-label">Rows
+              <select name="per_page">
+                {% for size in pagination_sizes %}
+                  <option value="{{ size }}" {% if size == results.pagination.per_page %}selected{% endif %}>{{ size }}</option>
                 {% endfor %}
               </select>
             </label>
-            <label>Source
-              <input name="source" value="{{ org_unit_state.org_unit.source }}">
-            </label>
-            <label>Actor
-              <input name="actor" value="web.ui">
-            </label>
-            <div class="button-row">
-              <button type="submit">Save Org Unit</button>
-              <a class="link-chip" href="{{ url_for('groups_page') }}#org-units">Clear Selection</a>
-            </div>
+            <button class="secondary-button" type="submit">Apply</button>
           </form>
-        {% else %}
-          <div class="empty-state top-gap">This org unit is provider-managed. The console shows its current state but blocks edits to avoid overwriting sync-managed metadata.</div>
-        {% endif %}
-      {% else %}
-        <div class="empty-state">Select an org unit from the registry below to inspect or edit it.</div>
-      {% endif %}
-    </article>
-  </section>
+          <p class="pagination-summary">Page {{ results.pagination.page }} of {{ results.pagination.total_pages }}</p>
+          <div class="pill-row">
+            {% if results.pagination.has_previous %}
+              <a class="link-chip" href="{{ page_url(page=1) }}">First</a>
+              <a class="link-chip" href="{{ page_url(page=results.pagination.previous_page) }}">Previous</a>
+            {% endif %}
+            {% if results.pagination.has_next %}
+              <a class="link-chip" href="{{ page_url(page=results.pagination.next_page) }}">Next</a>
+              <a class="link-chip" href="{{ page_url(page=results.pagination.total_pages) }}">Last</a>
+            {% endif %}
+          </div>
+        </div>
+      </article>
 
-  <section class="panel">
-    <div class="toolbar">
-      <div class="panel-heading">
-        <h3>Org Unit Registry</h3>
-        <p>Use org units to organize canonical groups and resource ownership boundaries.</p>
-      </div>
-      <p class="result-count">{{ org_units|length }} org units</p>
+      <article id="org-units" class="panel panel-secondary">
+        <div class="toolbar">
+          <div class="panel-heading">
+            <h3>Org unit registry</h3>
+            <p>Keep org-unit management available, but secondary to group lookup and membership work.</p>
+          </div>
+          <p class="result-count">{{ org_units|length }} org units</p>
+        </div>
+        <div class="table-wrap dense-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Org unit</th>
+                <th>Parent</th>
+                <th>Source</th>
+                <th>Groups</th>
+                <th>Children</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for org_unit in org_units %}
+                <tr>
+                  <td>
+                    <div class="cell-stack">
+                      <strong>{{ org_unit.name }}</strong>
+                      <span class="table-subline">{{ org_unit.org_unit_id }}</span>
+                    </div>
+                  </td>
+                  <td>{{ org_unit.parent_org_unit_id or "None" }}</td>
+                  <td>{{ org_unit.source }}</td>
+                  <td>{{ org_unit.group_count }}</td>
+                  <td>{{ org_unit.child_count }}</td>
+                  <td>
+                    <a class="text-link" href="{{ url_for('groups_page', edit_org_unit=org_unit.org_unit_id) }}#org-unit-editor">
+                      {{ "Edit" if org_unit.is_editable else "Inspect" }}
+                    </a>
+                  </td>
+                </tr>
+              {% else %}
+                <tr>
+                  <td colspan="6"><div class="empty-state">No org units are recorded yet.</div></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </article>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Org Unit ID</th>
-            <th>Name</th>
-            <th>Parent</th>
-            <th>Source</th>
-            <th>Provider</th>
-            <th>Groups</th>
-            <th>Children</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for org_unit in org_units %}
-            <tr>
-              <td>{{ org_unit.org_unit_id }}</td>
-              <td>{{ org_unit.name }}</td>
-              <td>{{ org_unit.parent_org_unit_id or "n/a" }}</td>
-              <td>{{ org_unit.source }}</td>
-              <td>{{ org_unit.provider or "canonical" }}</td>
-              <td>{{ org_unit.group_count }}</td>
-              <td>{{ org_unit.child_count }}</td>
-              <td>
-                <a class="text-link" href="{{ url_for('groups_page', edit_org_unit=org_unit.org_unit_id) }}#org-units">
-                  {{ "Edit" if org_unit.is_editable else "Inspect" }}
-                </a>
-              </td>
-            </tr>
-          {% else %}
-            <tr>
-              <td colspan="8"><div class="empty-state">No org units are recorded yet.</div></td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
 
-  <section class="panel">
-    <div class="toolbar">
-      <div class="panel-heading">
-        <h3>Group Results</h3>
-        <p>Use the detail page for membership edits, nested groups, projection context, and drift review.</p>
-      </div>
-      <p class="result-count">
-        Showing {{ results.pagination.start_index }}-{{ results.pagination.end_index }}
-        of {{ results.result_count }} matched groups
-      </p>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Group ID</th>
-            <th>Name</th>
-            <th>Provider</th>
-            <th>Source</th>
-            <th>Org Unit</th>
-            <th>Direct Users</th>
-            <th>Nested Groups</th>
-            <th>Projection Rules</th>
-            <th>Open Drift</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for group in results.groups %}
-            <tr>
-              <td>{{ group.group_id }}</td>
-              <td>{{ group.name }}</td>
-              <td>{{ group.provider or "canonical" }}</td>
-              <td>{{ group.source }}</td>
-              <td>{{ group.org_unit_name or group.org_unit_id or "n/a" }}</td>
-              <td>{{ group.direct_user_members }}</td>
-              <td>{{ group.nested_group_members }}</td>
-              <td>{{ group.projection_rule_count }}</td>
-              <td>{{ group.open_drift_count }}</td>
-              <td><a class="text-link" href="{{ url_for('group_detail', group_id=group.group_id) }}">Open</a></td>
-            </tr>
-          {% else %}
-            <tr>
-              <td colspan="10"><div class="empty-state">No groups matched the current filters.</div></td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <div class="pagination-bar">
-      <form class="inline-fields pagination-form" method="get" action="{{ url_for('groups_page') }}">
-        <input type="hidden" name="group_id" value="{{ results.filters.group_id or '' }}">
-        <input type="hidden" name="name" value="{{ results.filters.name or '' }}">
-        <input type="hidden" name="provider" value="{{ results.filters.provider or '' }}">
-        <input type="hidden" name="source" value="{{ results.filters.source or '' }}">
-        <input type="hidden" name="org_unit" value="{{ results.filters.org_unit or '' }}">
+    <aside class="section-stack">
+      <article id="create-group" class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Create group</h3>
+          <p>Create a canonical group for direct members or nested group use.</p>
+        </div>
+        <form class="form-grid compact-form" method="post" action="{{ url_for('create_group_route') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label>Group ID
+            <input name="group_id" required placeholder="identity_reviewers">
+          </label>
+          <label>Name
+            <input name="name" required placeholder="Identity Reviewers">
+          </label>
+          <label>Description
+            <textarea name="description" placeholder="Access review operators."></textarea>
+          </label>
+          <label>Org unit
+            <select name="org_unit_id">
+              <option value="">None</option>
+              {% for org_unit in org_units %}
+                <option value="{{ org_unit.org_unit_id }}">{{ org_unit.name }} ({{ org_unit.org_unit_id }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Source
+            <input name="source" value="manual">
+          </label>
+          <label>Actor
+            <input name="actor" value="web.ui">
+          </label>
+          <div class="form-actions">
+            <button type="submit">Create group</button>
+          </div>
+        </form>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Create org unit</h3>
+          <p>Use org units to organize group ownership without crowding the main results view.</p>
+        </div>
+        <form class="form-grid compact-form" method="post" action="{{ url_for('create_org_unit_route') }}">
+          <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+          <label>Name
+            <input name="name" required placeholder="Engineering">
+          </label>
+          <label>Parent org unit
+            <select name="parent_org_unit_id">
+              <option value="">None</option>
+              {% for org_unit in org_units %}
+                <option value="{{ org_unit.org_unit_id }}">{{ org_unit.name }} ({{ org_unit.org_unit_id }})</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label>Source
+            <input name="source" value="manual">
+          </label>
+          <label>Actor
+            <input name="actor" value="web.ui">
+          </label>
+          <div class="form-actions">
+            <button type="submit">Create org unit</button>
+          </div>
+        </form>
+      </article>
+
+      <article id="org-unit-editor" class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Selected org unit</h3>
+          <p>Inspect or edit the selected org unit without losing the group results context.</p>
+        </div>
         {% if org_unit_state %}
-          <input type="hidden" name="edit_org_unit" value="{{ org_unit_state.org_unit.org_unit_id }}">
+          <dl class="detail-grid">
+            <div>
+              <dt>Org unit ID</dt>
+              <dd>{{ org_unit_state.org_unit.org_unit_id }}</dd>
+            </div>
+            <div>
+              <dt>Name</dt>
+              <dd>{{ org_unit_state.org_unit.name }}</dd>
+            </div>
+            <div>
+              <dt>Parent</dt>
+              <dd>{{ org_unit_state.parent_org_unit.name if org_unit_state.parent_org_unit else "None" }}</dd>
+            </div>
+            <div>
+              <dt>Editable</dt>
+              <dd>{{ "Yes" if org_unit_state.is_editable else "No" }}</dd>
+            </div>
+          </dl>
+
+          {% if org_unit_state.is_editable %}
+            <form class="form-grid compact-form top-gap" method="post" action="{{ url_for('update_org_unit_route', org_unit_id=org_unit_state.org_unit.org_unit_id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+              <label>Name
+                <input name="name" value="{{ org_unit_state.org_unit.name }}" required>
+              </label>
+              <label>Parent org unit
+                <select name="parent_org_unit_id">
+                  <option value="">None</option>
+                  {% for org_unit in org_units %}
+                    {% if org_unit.org_unit_id != org_unit_state.org_unit.org_unit_id %}
+                      <option value="{{ org_unit.org_unit_id }}" {% if org_unit.org_unit_id == org_unit_state.org_unit.parent_org_unit_id %}selected{% endif %}>
+                        {{ org_unit.name }} ({{ org_unit.org_unit_id }})
+                      </option>
+                    {% endif %}
+                  {% endfor %}
+                </select>
+              </label>
+              <label>Source
+                <input name="source" value="{{ org_unit_state.org_unit.source }}">
+              </label>
+              <label>Actor
+                <input name="actor" value="web.ui">
+              </label>
+              <div class="form-actions">
+                <button type="submit">Save org unit</button>
+                <a class="button-link secondary-button" href="{{ url_for('groups_page') }}#org-units">Clear selection</a>
+              </div>
+            </form>
+          {% else %}
+            <div class="empty-state top-gap">This org unit is provider-managed. The console shows current state but blocks edits to avoid overwriting sync-managed metadata.</div>
+          {% endif %}
+        {% else %}
+          <div class="empty-state">Select an org unit from the registry to inspect or edit it.</div>
         {% endif %}
-        <label class="inline-label">Rows
-          <select name="per_page">
-            {% for size in pagination_sizes %}
-              <option value="{{ size }}" {% if size == results.pagination.per_page %}selected{% endif %}>{{ size }}</option>
-            {% endfor %}
-          </select>
-        </label>
-        <button class="secondary-button" type="submit">Apply</button>
-      </form>
-      <p class="pagination-summary">Page {{ results.pagination.page }} of {{ results.pagination.total_pages }}</p>
-      <div class="pill-row">
-        {% if results.pagination.has_previous %}
-          <a class="link-chip" href="{{ page_url(page=1) }}">First</a>
-          <a class="link-chip" href="{{ page_url(page=results.pagination.previous_page) }}">Previous</a>
-        {% endif %}
-        {% if results.pagination.has_next %}
-          <a class="link-chip" href="{{ page_url(page=results.pagination.next_page) }}">Next</a>
-          <a class="link-chip" href="{{ page_url(page=results.pagination.total_pages) }}">Last</a>
-        {% endif %}
-      </div>
-    </div>
+      </article>
+    </aside>
   </section>
 {% endblock %}

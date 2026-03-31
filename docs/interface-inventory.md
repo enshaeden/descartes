@@ -72,15 +72,15 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/` | Render the operator overview page. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
+| `GET` | `/` | Render the lightweight operator overview page with status summaries and workflow entry points. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
 | `GET` | `/dashboard` | Preserve the legacy dashboard URL. | None. | Redirect to `/`. | No. | Browser/UI only. | Internal legacy alias. | None directly. |
 
 ### User routes
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/users` | Render user search and create page. | Query params: `user_id`, `name`, `email`, `role`, `status`, `department`, `manager`, `linked_provider`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_users`, `list_roles` |
-| `GET` | `/users/<user_id>` | Render user detail page. | Path param: `user_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_user_state`, `list_roles`, `list_break_glass_options` |
+| `GET` | `/users` | Render the search-first user lookup page with a secondary create-user panel. | Query params: `user_id`, `name`, `email`, `role`, `status`, `department`, `manager`, `linked_provider`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_users`, `list_roles` |
+| `GET` | `/users/<user_id>` | Render the user detail console with primary actions separated from advanced state. | Path param: `user_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_user_state`, `list_roles`, `list_break_glass_options`, `list_applications` |
 | `POST` | `/users` | Create a new canonical user. | Form fields: `_csrf_token`, `user_id`, `name`, `email`, `department`, `role`, `manager`, `actor`. | Redirect to `/users/<user_id>` on success; redirect to `/users` with flash error on domain error. | Yes. | Browser/UI only. | Internal UI mutation route. | `create_user` |
 | `POST` | `/users/<user_id>/edit` | Update canonical user profile fields. | Path param: `user_id`. Form fields: `_csrf_token`, `name`, `email`, `department`, `manager`, `role`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `update_user_profile` |
 | `POST` | `/users/<user_id>/role` | Preserve the legacy role-only change flow. | Path param: `user_id`. Form fields: `_csrf_token`, `new_role`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal legacy mutation route. | `change_role` |
@@ -91,8 +91,8 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/groups` | Render group search and org-unit edit page. | Query params: `edit_org_unit`, `group_id`, `name`, `provider`, `source`, `org_unit`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_org_unit_state` when `edit_org_unit` is set, `list_groups`, `list_org_units` |
-| `GET` | `/groups/<group_id>` | Render group detail page. | Path param: `group_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_group_state`, `list_org_units`, `search_users`, `list_groups` |
+| `GET` | `/groups` | Render the group lookup page with secondary org-unit management panels. | Query params: `edit_org_unit`, `group_id`, `name`, `provider`, `source`, `org_unit`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_org_unit_state` when `edit_org_unit` is set, `list_groups`, `list_org_units` |
+| `GET` | `/groups/<group_id>` | Render the group detail console with first-class membership management. | Path param: `group_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_group_state`, `list_org_units`, `search_users`, `list_groups` |
 | `POST` | `/groups` | Create a canonical group. | Form fields: `_csrf_token`, `group_id`, `name`, `description`, `org_unit_id`, `source`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `create_group` |
 | `POST` | `/groups/<group_id>/edit` | Update canonical group metadata. | Path param: `group_id`. Form fields: `_csrf_token`, `name`, `description`, `org_unit_id`, `source`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `update_group` |
 | `POST` | `/groups/<group_id>/members` | Add a direct member to a canonical group. | Path param: `group_id`. Form fields: `_csrf_token`, `member_id`, `member_type`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `add_group_member` |
@@ -104,23 +104,23 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/permissions` | Render permission search and manual-grant page. | Query params: `view`, `principal`, `app`, `resource_type`, `resource_id`, `permission`, `source`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_permissions`, `list_users`, `list_applications`, `list_break_glass_options` |
+| `GET` | `/permissions` | Render the permission lookup page with secondary manual-grant and break-glass panels. | Query params: `view`, `principal`, `app`, `resource_type`, `resource_id`, `permission`, `source`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_permissions`, `list_users`, `list_applications`, `list_break_glass_options` |
 | `POST` | `/permissions/manual-grants` | Add a durable manual permission grant. | Form fields: `_csrf_token`, `user_id`, `app_id`, `permission`, `resource_type`, `resource_id`, `reason`, `actor`, `return_to`. | Redirect to `return_to` or `/permissions`. | Yes. | Browser/UI only. | Internal UI mutation route. | `add_manual_permission_grant` |
 | `POST` | `/permissions/manual-grants/remove` | Remove a durable manual permission grant. | Form fields: `_csrf_token`, `user_id`, `app_id`, `permission`, `resource_type`, `resource_id`, `actor`, `return_to`. | Redirect to `return_to` or `/permissions`. | Yes. | Browser/UI only. | Internal UI mutation route. | `remove_manual_permission_grant` |
-| `GET` | `/compare` | Render comparison workflows across users, groups, baselines, provider-linked state, and projection. | Query params: `mode`, `left_id`, `right_id`, `provider`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `compare_entities`, `list_users`, `list_groups`, `list_roles` |
+| `GET` | `/compare` | Render the structured comparison workspace across users, groups, baselines, provider-linked state, and projection. | Query params: `mode`, `left_id`, `right_id`, `provider`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `compare_entities`, `list_users`, `list_groups`, `list_roles` |
 
 ### Break-glass and access-maintenance routes
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `POST` | `/break-glass` | Grant temporary emergency access. | Form fields: `_csrf_token`, `user_id`, `grant_selection`, `hours`, `requested_by`, `reason`, `actor`, `return_to`. `grant_selection` is a JSON-encoded string generated by the server-side helper, not a separately versioned API schema. | Redirect to `return_to` or a user/permissions page. | Yes. | Browser/UI only. | Internal UI mutation route. | `grant_break_glass` |
+| `POST` | `/break-glass` | Grant temporary emergency access. | Form fields: `_csrf_token`, `user_id`, `grant_selection`, `app_id`, `resource_type`, `resource_id`, `permission`, `hours`, `requested_by`, `reason`, `actor`, `return_to`. The preferred UI flow submits staged `app_id` / `resource_type` / `resource_id` / `permission` fields; `grant_selection` remains as a legacy encoded fallback for compatibility. | Redirect to `return_to` or a user/permissions page. | Yes. | Browser/UI only. | Internal UI mutation route. | `grant_break_glass` |
 | `POST` | `/expire-access` | Revoke expired break-glass grants. | Form fields: `_csrf_token`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `expire_access` |
 
 ### Sync routes
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/sync` | Render connector health, sync status, backlog, and drift. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_sync_status` |
+| `GET` | `/sync` | Render the sync console with connector health, reconciliation controls, backlog, and drift. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_sync_status` |
 | `POST` | `/sync/provider` | Run sync for one provider and direction. | Form fields: `_csrf_token`, `provider`, `direction`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_provider` |
 | `POST` | `/sync/all` | Run sync for all providers. | Form fields: `_csrf_token`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_all_providers` |
 
@@ -128,7 +128,7 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/audit` | Render recent audit events and audit-chain status. | Query params: `limit`, `event_type`, `actor`, `subject_id`. `limit` is clamped to `1..200` in the route handler. | HTML render. | No. | Browser/UI only. | Internal UI route. | `show_audit`, `verify_audit` |
+| `GET` | `/audit` | Render audit search, recent events, and audit-chain status. | Query params: `limit`, `event_type`, `actor`, `subject_id`. `limit` is clamped to `1..200` in the route handler. | HTML render. | No. | Browser/UI only. | Internal UI route. | `show_audit`, `verify_audit` |
 
 ### Health route
 

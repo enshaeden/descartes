@@ -1,6 +1,4 @@
 """Web UI tests for the operator console."""
-
-import json
 from pathlib import Path
 
 import pytest
@@ -38,6 +36,9 @@ def test_overview_renders_sidebar_navigation(client):
     assert b"Compare" in response.data
     assert b"Sync" in response.data
     assert b"Audit" in response.data
+    assert b"Common workflows" in response.data
+    assert b"Connector health" in response.data
+    assert b"Recent audit summary" in response.data
 
 
 def test_dashboard_redirects_to_overview(client):
@@ -71,7 +72,9 @@ def test_users_list_and_search(client, web_app):
     assert response.status_code == 200
     assert b"Skyler Brooks" in response.data
     assert b"Alex Mercer" not in response.data
-    assert b"Lookup, investigate, and create canonical user records" in response.data
+    assert b"Find a user quickly, inspect their current state, and keep creation secondary" in response.data
+    assert b'name="name" value="Skyler"' in response.data
+    assert b'<option value="linked" selected>' in response.data
 
 
 def test_users_page_paginates_results(client, web_app):
@@ -133,12 +136,42 @@ def test_web_create_and_edit_user_flow(client, web_app):
     assert b"Created user u5003" in create_response.data
     assert edit_response.status_code == 200
     assert b"Updated profile for u5003" in edit_response.data
+    assert b"Edit profile" in edit_response.data
+    assert b"Change role" in edit_response.data
+    assert b"Break-glass access" in edit_response.data
+    assert b"Advanced" in edit_response.data
     assert state["user"]["name"] == "Jordan Blake-Smith"
     assert state["user"]["email"] == "jordan.blake-smith@example.com"
     assert state["user"]["department"] == "Platform Security"
     assert state["user"]["manager"] == "Jordan Patel"
     assert state["user"]["role"] == "security_engineer"
     assert any(event["event_type"] == "USER_PROFILE_UPDATED" for event in audit_events)
+
+
+def test_user_detail_renders_primary_sections_and_staged_break_glass(client, web_app):
+    service = web_app.extensions["identity_lifecycle_service"]
+    service.create_user(
+        user_id="u5013",
+        name="Section Test",
+        email="section.test@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+    )
+
+    response = client.get("/users/u5013")
+
+    assert response.status_code == 200
+    assert b"Summary" in response.data
+    assert b"Access" in response.data
+    assert b"Groups" in response.data
+    assert b"Relationships" in response.data
+    assert b"Provider State" in response.data
+    assert b"Advanced" in response.data
+    assert b'name="app_id"' in response.data
+    assert b'name="resource_type"' in response.data
+    assert b'name="resource_id"' in response.data
+    assert b'name="permission"' in response.data
 
 
 def test_groups_list_detail_and_membership_editing(client, web_app):
@@ -190,10 +223,15 @@ def test_groups_list_detail_and_membership_editing(client, web_app):
 
     assert create_response.status_code == 200
     assert b"Created group identity_reviewers" in create_response.data
+    assert b"Direct user members" in create_response.data
+    assert b"Nested groups" in create_response.data
+    assert b"Add members" in create_response.data
     assert add_member_response.status_code == 200
     assert b"Added member to group identity_reviewers" in add_member_response.data
     assert groups_response.status_code == 200
     assert b"Identity Reviewers" in groups_response.data
+    assert b"Group lookup" in groups_response.data
+    assert b"Org unit registry" in groups_response.data
     assert remove_member_response.status_code == 200
     assert b"Removed manual member from group identity_reviewers" in remove_member_response.data
     assert state["group"]["group_id"] == "identity_reviewers"
@@ -298,8 +336,10 @@ def test_permissions_list_search_and_manual_grant_add_remove(client, web_app):
     assert b"Added manual permission grant." in add_response.data
     assert permissions_response.status_code == 200
     assert b"u5005" in permissions_response.data
-    assert b"github" in permissions_response.data
+    assert b"GitHub repository acme/platform-api (manage)" in permissions_response.data
     assert b"manual" in permissions_response.data
+    assert b"Permission lookup" in permissions_response.data
+    assert b"Durable manual grant" in permissions_response.data
     assert remove_response.status_code == 200
     assert b"Removed manual permission grant." in remove_response.data
     assert ("github", "repository", "acme/platform-api", "manage", "manual") not in {
@@ -339,6 +379,17 @@ def test_permissions_page_paginates_manual_grants(client, web_app):
     assert b"Page 2 of 3" in response.data
 
 
+def test_permissions_page_renders_staged_break_glass_fields(client):
+    response = client.get("/permissions")
+
+    assert response.status_code == 200
+    assert b'name="app_id"' in response.data
+    assert b'name="resource_type"' in response.data
+    assert b'name="resource_id"' in response.data
+    assert b'name="permission"' in response.data
+    assert b"Temporary emergency access stays separate from durable grants" in response.data
+
+
 def test_compare_page_renders_diff_results(client, web_app):
     service = web_app.extensions["identity_lifecycle_service"]
     service.create_user(
@@ -361,8 +412,12 @@ def test_compare_page_renders_diff_results(client, web_app):
     response = client.get("/compare?mode=user_vs_user&left_id=u5006&right_id=u5007")
 
     assert response.status_code == 200
-    assert b"Only on Left" in response.data
-    assert b"Only on Right" in response.data
+    assert b"Comparison setup" in response.data
+    assert b"Left side" in response.data
+    assert b"Right side" in response.data
+    assert b"Only on left" in response.data
+    assert b"Only on right" in response.data
+    assert b"Differences" in response.data
     assert b"github:repository:acme/identity-automation:read" in response.data
     assert b"pagerduty:responder" in response.data
 
@@ -382,8 +437,9 @@ def test_sync_page_renders_and_actions(client):
     )
 
     assert page_response.status_code == 200
-    assert b"Run Provider Sync" in page_response.data
-    assert b"Connector Health" in page_response.data
+    assert b"Run provider sync" in page_response.data
+    assert b"Connector health" in page_response.data
+    assert b"Drift records" in page_response.data
     assert sync_response.status_code == 200
     assert b"Ran inbound sync for okta." in sync_response.data
 
@@ -434,14 +490,10 @@ def test_web_break_glass_flow_from_permissions_page(client, web_app):
             "_csrf_token": _csrf(client),
             "return_to": "/permissions",
             "user_id": "u5009",
-            "grant_selection": json.dumps(
-                {
-                    "app": "okta",
-                    "resource_type": "application",
-                    "resource_id": "privileged-access-console",
-                    "permission": "administer",
-                }
-            ),
+            "app_id": "okta",
+            "resource_type": "application",
+            "resource_id": "privileged-access-console",
+            "permission": "administer",
             "hours": "1",
             "requested_by": "incident.commander",
             "reason": "P1 authentication outage",
