@@ -117,4 +117,5 @@ def test_schema_initialization_adds_canonical_iam_tables(config_dir, database_pa
         "sync_states",
         "drift_records",
         "provider_projection_bindings",
+        "provider_action_outbox",
     }.issubset(tables)

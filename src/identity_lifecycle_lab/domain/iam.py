@@ -98,6 +98,25 @@ class ProjectionTargetType(StrEnum):
     GROUP = "group"
 
 
+class ProviderActionType(StrEnum):
+    """Supported outbound provider action kinds."""
+
+    UPSERT_USER = "upsert_user"
+    DEACTIVATE_USER = "deactivate_user"
+    REACTIVATE_USER = "reactivate_user"
+    RECONCILE_GROUP_MEMBERSHIP = "reconcile_group_membership"
+
+
+class ProviderActionStatus(StrEnum):
+    """Provider action outbox state."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY_SCHEDULED = "retry_scheduled"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 @dataclass(frozen=True)
 class ExternalIdentityLink:
     """Link between a canonical user and an external identity record."""
@@ -387,6 +406,51 @@ class ProviderProjectionBinding:
         }
         if self.metadata:
             payload["metadata"] = _metadata_dict(self.metadata)
+        return payload
+
+
+@dataclass(frozen=True)
+class ProviderActionRecord:
+    """Durable outbound provider action queued for delivery."""
+
+    action_id: int | None
+    provider_id: ProviderId
+    action_type: ProviderActionType
+    idempotency_key: str
+    subject_id: str
+    correlation_id: str
+    status: ProviderActionStatus
+    attempt_count: int
+    created_at: datetime
+    updated_at: datetime
+    payload: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    external_id: str | None = None
+    next_attempt_at: datetime | None = None
+    last_attempted_at: datetime | None = None
+    last_error: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "payload", _normalize_attributes(self.payload))
+
+    def to_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "action_id": self.action_id,
+            "provider": self.provider_id.value,
+            "action_type": self.action_type.value,
+            "idempotency_key": self.idempotency_key,
+            "subject_id": self.subject_id,
+            "correlation_id": self.correlation_id,
+            "status": self.status.value,
+            "attempt_count": self.attempt_count,
+            "external_id": self.external_id,
+            "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
+            "next_attempt_at": self.next_attempt_at.isoformat() if self.next_attempt_at else None,
+            "last_attempted_at": self.last_attempted_at.isoformat() if self.last_attempted_at else None,
+            "last_error": self.last_error,
+        }
+        if self.payload:
+            payload["payload"] = _metadata_dict(self.payload)
         return payload
 
 

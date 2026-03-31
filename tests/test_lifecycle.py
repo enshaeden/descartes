@@ -139,7 +139,7 @@ def test_break_glass_audit_payload_includes_resource_scope(service):
         actor="web.ui",
     )
 
-    events = service.show_audit(limit=10)
+    events = service.show_audit(limit=20)
     event = next(item for item in events if item["event_type"] == "BREAK_GLASS_GRANTED")
 
     assert event["payload"]["access"] == {

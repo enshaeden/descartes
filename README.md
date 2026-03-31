@@ -14,6 +14,7 @@ IT and Systems Engineers are often expected to automate lifecycle tasks that tou
 - YAML-driven RBAC policy
 - YAML-driven field authority, provider projection, and relationship policy
 - SQLite-backed state storage
+- durable outbound provider action queue with retry state
 - append-only audit events with trigger-based immutability and hash chaining
 - a simple CLI to demo real lifecycle flows
 - automated tests covering baseline access, provider linking, sync, projection, ReBAC, migration, deprovisioning, break-glass expiry, and audit behavior
@@ -243,6 +244,7 @@ The current implementation keeps the scoped-permission core intact and extends t
 - canonical resources
 - relationship tuples for ReBAC
 - sync state, drift state, and provider projection bindings
+- provider action outbox for outbound connector retries
 
 Field authority is deterministic and per field. `config/iam.yaml` controls precedence and writeback targets, so different profile fields can come from different systems. The default example configuration uses:
 
@@ -265,6 +267,8 @@ Outbound sync behavior:
 - project canonical lifecycle status outward to linked provider accounts
 - auto-create provider users when configured
 - project role-, permission-, and group-derived membership into provider groups
+- queue outbound provider actions durably before delivery
+- retry failed outbound actions on later sync runs with explicit retry state
 - persist projection bindings for audit and admin visibility
 - reconcile drift idempotently
 
@@ -320,7 +324,7 @@ The UI supports:
 - granting break-glass access with policy-enforced expiry
 - terminating a user and revoking access
 - running provider sync
-- reviewing linked provider identities, field authority, relationships, projection bindings, and drift
+- reviewing linked provider identities, field authority, relationships, projection bindings, provider action backlog, and drift
 - reviewing recent audit events and audit-chain verification
 
 Scoped permissions are displayed with resource type, resource identifier, and permission. The current UI includes GitHub repository, Jira project, and Okta application labels for break-glass selections, while the underlying service and domain logic remain app-agnostic.
@@ -334,6 +338,7 @@ Implementation notes:
 
 - Okta and Entra connectors use in-memory fake clients rather than live APIs
 - sync is polling-style only; webhook handling is not production complete
+- provider action retry is durable and auditable, but it is still processed inline during sync runs rather than by a separate worker
 - relationship policy is intentionally pragmatic and currently focused on common admin patterns
 - provider projection currently targets group membership only
 - forms use POST-redirect-GET to avoid accidental resubmission

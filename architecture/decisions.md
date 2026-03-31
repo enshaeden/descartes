@@ -173,6 +173,23 @@ Keep internal authorization provider-agnostic and translate it into provider gro
 - current projection is intentionally narrower than a full provider admin-role model
 - drift detection must compare desired provider projection against observed provider membership
 
+## Decision 3f: Use a durable outbound provider action outbox
+
+### Decision
+
+Queue outbound provider operations in SQLite before delivery and track retry state explicitly instead of calling connectors only in-memory from reconciliation logic.
+
+### Why
+
+- preserves auditability when provider calls fail
+- allows idempotent re-runs without recomputing whether an operation was already attempted
+- keeps failure handling explicit and inspectable from the admin surface
+
+### Tradeoffs
+
+- adds another persistence concern to the service
+- current implementation processes the queue inline during sync runs rather than with a separate worker
+
 ## Decision 4: Use append-only audit events with hash chaining
 
 ### Decision

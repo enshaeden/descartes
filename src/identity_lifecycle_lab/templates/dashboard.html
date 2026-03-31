@@ -113,6 +113,13 @@
           <li>No sync runs recorded yet.</li>
         {% endfor %}
       </ul>
+      <ul class="compact-list">
+        {% for item in sync_status.provider_action_backlog %}
+          <li>{{ item.provider }} {{ item.status }}: {{ item.action_count }}</li>
+        {% else %}
+          <li>No queued provider actions.</li>
+        {% endfor %}
+      </ul>
       <p>Open drift records: {{ sync_status.open_drift_count }}</p>
     </article>
   </section>

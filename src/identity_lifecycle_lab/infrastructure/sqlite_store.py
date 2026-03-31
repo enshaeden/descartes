@@ -22,6 +22,9 @@ from identity_lifecycle_lab.domain.iam import (
     OrgUnitRecord,
     PrincipalType,
     ProjectionTargetType,
+    ProviderActionRecord,
+    ProviderActionStatus,
+    ProviderActionType,
     ProviderId,
     ProviderProjectionBinding,
     RelationshipTuple,
@@ -1014,6 +1017,160 @@ class SqliteStateStore:
             ).fetchall()
         return [self._projection_binding_from_row(row) for row in rows]
 
+    def create_provider_action(self, action: ProviderActionRecord) -> ProviderActionRecord:
+        """Insert a provider action into the durable outbox."""
+        cursor = self.connection.execute(
+            """
+            INSERT INTO provider_action_outbox (
+                provider_id,
+                action_type,
+                idempotency_key,
+                subject_id,
+                correlation_id,
+                status,
+                attempt_count,
+                payload_json,
+                external_id,
+                next_attempt_at,
+                last_attempted_at,
+                last_error,
+                created_at,
+                updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                action.provider_id.value,
+                action.action_type.value,
+                action.idempotency_key,
+                action.subject_id,
+                action.correlation_id,
+                action.status.value,
+                action.attempt_count,
+                _serialize_mapping(action.payload),
+                action.external_id,
+                _serialize_timestamp(action.next_attempt_at),
+                _serialize_timestamp(action.last_attempted_at),
+                action.last_error,
+                _serialize_timestamp(action.created_at),
+                _serialize_timestamp(action.updated_at),
+            ),
+        )
+        return ProviderActionRecord(
+            action_id=int(cursor.lastrowid),
+            provider_id=action.provider_id,
+            action_type=action.action_type,
+            idempotency_key=action.idempotency_key,
+            subject_id=action.subject_id,
+            correlation_id=action.correlation_id,
+            status=action.status,
+            attempt_count=action.attempt_count,
+            payload=action.payload,
+            external_id=action.external_id,
+            next_attempt_at=action.next_attempt_at,
+            last_attempted_at=action.last_attempted_at,
+            last_error=action.last_error,
+            created_at=action.created_at,
+            updated_at=action.updated_at,
+        )
+
+    def update_provider_action(self, action: ProviderActionRecord) -> None:
+        """Update an existing provider action in the outbox."""
+        if action.action_id is None:
+            raise ValueError("Provider action must have an action_id before update.")
+        self.connection.execute(
+            """
+            UPDATE provider_action_outbox
+            SET action_type = ?,
+                subject_id = ?,
+                correlation_id = ?,
+                status = ?,
+                attempt_count = ?,
+                payload_json = ?,
+                external_id = ?,
+                next_attempt_at = ?,
+                last_attempted_at = ?,
+                last_error = ?,
+                updated_at = ?
+            WHERE action_id = ?
+            """,
+            (
+                action.action_type.value,
+                action.subject_id,
+                action.correlation_id,
+                action.status.value,
+                action.attempt_count,
+                _serialize_mapping(action.payload),
+                action.external_id,
+                _serialize_timestamp(action.next_attempt_at),
+                _serialize_timestamp(action.last_attempted_at),
+                action.last_error,
+                _serialize_timestamp(action.updated_at),
+                action.action_id,
+            ),
+        )
+
+    def get_provider_action(
+        self,
+        *,
+        provider_id: ProviderId,
+        idempotency_key: str,
+    ) -> ProviderActionRecord | None:
+        """Return a queued provider action by provider and idempotency key."""
+        row = self.connection.execute(
+            """
+            SELECT * FROM provider_action_outbox
+            WHERE provider_id = ? AND idempotency_key = ?
+            """,
+            (provider_id.value, idempotency_key),
+        ).fetchone()
+        return self._provider_action_from_row(row) if row else None
+
+    def list_provider_actions(
+        self,
+        *,
+        provider_id: ProviderId | None = None,
+        subject_id: str | None = None,
+        statuses: tuple[ProviderActionStatus, ...] | None = None,
+    ) -> list[ProviderActionRecord]:
+        """Return provider actions filtered by provider, subject, and status."""
+        query = "SELECT * FROM provider_action_outbox"
+        conditions: list[str] = []
+        parameters: list[object] = []
+        if provider_id is not None:
+            conditions.append("provider_id = ?")
+            parameters.append(provider_id.value)
+        if subject_id is not None:
+            conditions.append("subject_id = ?")
+            parameters.append(subject_id)
+        if statuses:
+            placeholders = ", ".join("?" for _ in statuses)
+            conditions.append(f"status IN ({placeholders})")
+            parameters.extend(status.value for status in statuses)
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+        query += " ORDER BY created_at, action_id"
+        rows = self.connection.execute(query, tuple(parameters)).fetchall()
+        return [self._provider_action_from_row(row) for row in rows]
+
+    def provider_action_backlog_summary(self) -> list[dict[str, object]]:
+        """Return queued provider action counts by provider and status."""
+        rows = self.connection.execute(
+            """
+            SELECT provider_id, status, COUNT(*) AS action_count
+            FROM provider_action_outbox
+            GROUP BY provider_id, status
+            ORDER BY provider_id, status
+            """
+        ).fetchall()
+        return [
+            {
+                "provider": row["provider_id"],
+                "status": row["status"],
+                "action_count": row["action_count"],
+            }
+            for row in rows
+        ]
+
     def _upgrade_users_table(self) -> None:
         columns = self._table_columns("users")
         if "email" not in columns:
@@ -1158,6 +1315,34 @@ class SqliteStateStore:
                 FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS provider_action_outbox (
+                action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),
+                action_type TEXT NOT NULL CHECK (
+                    action_type IN (
+                        'upsert_user',
+                        'deactivate_user',
+                        'reactivate_user',
+                        'reconcile_group_membership'
+                    )
+                ),
+                idempotency_key TEXT NOT NULL,
+                subject_id TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('pending', 'processing', 'retry_scheduled', 'succeeded', 'failed')
+                ),
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT,
+                external_id TEXT,
+                next_attempt_at TEXT,
+                last_attempted_at TEXT,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (provider_id, idempotency_key)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_external_identity_links_external
             ON external_identity_links (provider_id, external_id);
 
@@ -1172,6 +1357,9 @@ class SqliteStateStore:
 
             CREATE INDEX IF NOT EXISTS idx_drift_records_entity
             ON drift_records (provider_id, entity_type, entity_id, status);
+
+            CREATE INDEX IF NOT EXISTS idx_provider_action_outbox_status
+            ON provider_action_outbox (provider_id, status, next_attempt_at);
             """
         )
 
@@ -1459,6 +1647,26 @@ class SqliteStateStore:
             last_reconciled_at=_deserialize_timestamp(row["last_reconciled_at"]),
             last_correlation_id=row["last_correlation_id"],
             metadata=_deserialize_mapping(row["metadata_json"]),
+        )
+
+    @staticmethod
+    def _provider_action_from_row(row: sqlite3.Row) -> ProviderActionRecord:
+        return ProviderActionRecord(
+            action_id=row["action_id"],
+            provider_id=ProviderId(row["provider_id"]),
+            action_type=ProviderActionType(row["action_type"]),
+            idempotency_key=row["idempotency_key"],
+            subject_id=row["subject_id"],
+            correlation_id=row["correlation_id"],
+            status=ProviderActionStatus(row["status"]),
+            attempt_count=row["attempt_count"],
+            payload=_deserialize_mapping(row["payload_json"]),
+            external_id=row["external_id"],
+            next_attempt_at=_deserialize_timestamp(row["next_attempt_at"]),
+            last_attempted_at=_deserialize_timestamp(row["last_attempted_at"]),
+            last_error=row["last_error"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            updated_at=datetime.fromisoformat(row["updated_at"]),
         )
 
 

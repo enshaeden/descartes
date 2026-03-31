@@ -241,3 +241,53 @@ def test_inbound_then_outbound_sync_tracks_and_resolves_drift(service):
     second_state = service.get_user_state("u8301")
     assert len(second_state["projection_bindings"]) == first_binding_count
 
+
+def test_provider_action_outbox_retries_transient_failures(service, monkeypatch):
+    connector = service.connectors[ProviderId.OKTA]
+    original_upsert = connector.upsert_user
+    attempts = {"count": 0}
+
+    def flaky_upsert(desired, *, correlation_id):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            from identity_lifecycle_lab.domain.iam import ProviderOperationResult
+
+            return ProviderOperationResult(
+                provider_id=ProviderId.OKTA,
+                action="user_upsert",
+                success=False,
+                external_id=desired.external_id,
+                correlation_id=correlation_id,
+                error="transient provider failure",
+            )
+        return original_upsert(desired, correlation_id=correlation_id)
+
+    monkeypatch.setattr(connector, "upsert_user", flaky_upsert)
+
+    service.create_user(
+        user_id="u8401",
+        name="Retry User",
+        email="retry.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+
+    actions = service.store.list_provider_actions(
+        provider_id=ProviderId.OKTA,
+        subject_id="u8401",
+    )
+    upsert_action = next(action for action in actions if action.action_type.value == "upsert_user")
+    assert upsert_action.status.value == "retry_scheduled"
+    assert upsert_action.attempt_count == 1
+
+    service.sync_provider(provider_id="okta", direction="outbound", actor="test.sync")
+
+    refreshed = service.store.list_provider_actions(
+        provider_id=ProviderId.OKTA,
+        subject_id="u8401",
+    )
+    completed_action = next(action for action in refreshed if action.action_type.value == "upsert_user")
+    assert completed_action.status.value == "succeeded"
+    assert completed_action.attempt_count == 2

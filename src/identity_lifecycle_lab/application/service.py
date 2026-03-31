@@ -25,6 +25,9 @@ from identity_lifecycle_lab.domain.iam import (
     PrincipalType,
     ProjectionRule,
     ProjectionTargetType,
+    ProviderActionRecord,
+    ProviderActionStatus,
+    ProviderActionType,
     ProviderId,
     ProviderProjectionBinding,
     RelationshipTuple,
@@ -46,6 +49,8 @@ from identity_lifecycle_lab.logging_utils import log_structured
 
 class IdentityLifecycleService:
     """Coordinate lifecycle, reconciliation, sync, and authorization changes."""
+
+    MAX_PROVIDER_ACTION_ATTEMPTS = 3
 
     def __init__(
         self,
@@ -492,6 +497,7 @@ class IdentityLifecycleService:
         return {
             "connector_health": self.list_connector_health(),
             "sync_states": [state.to_dict() for state in self.store.list_sync_states()],
+            "provider_action_backlog": self.store.provider_action_backlog_summary(),
             "open_drift_count": sum(
                 1 for record in self.store.list_drift_records() if record.status == DriftStatus.OPEN
             ),
@@ -540,6 +546,7 @@ class IdentityLifecycleService:
         linked_identities = self.store.list_external_identity_links(user_id=user.user_id)
         linked_provider_ids = {link.provider_id.value for link in linked_identities}
         projection_bindings = self.store.list_projection_bindings(user_id=user.user_id)
+        provider_actions = self.store.list_provider_actions(subject_id=user.user_id)
         drift_records = [
             record.to_dict()
             for record in self.store.list_drift_records()
@@ -558,6 +565,7 @@ class IdentityLifecycleService:
             "inverse_relationships": [relationship.to_dict() for relationship in inverse_relationships],
             "drift_records": drift_records,
             "projection_bindings": [binding.to_dict() for binding in projection_bindings],
+            "provider_actions": [action.to_dict() for action in provider_actions],
             "sync_states": [
                 state.to_dict()
                 for state in self.store.list_sync_states()
@@ -778,8 +786,8 @@ class IdentityLifecycleService:
         actor: str,
         occurred_at: datetime,
         user_ids: set[str] | None = None,
+        force_retry: bool = True,
     ) -> dict[str, object]:
-        connector = self._require_connector(provider_id)
         config = self.iam_config.providers.get(provider_id)
         if config is None or not config.outbound_enabled:
             raise DomainValidationError(f"Outbound sync is not enabled for provider '{provider_id.value}'.")
@@ -804,25 +812,37 @@ class IdentityLifecycleService:
             target_users = self.store.list_users()
             if user_ids is not None:
                 target_users = [user for user in target_users if user.user_id in user_ids]
-            reconciled_users = 0
-            matched_bindings: list[ProviderProjectionBinding] = []
-            desired_group_memberships: dict[str, set[str]] = {}
+            staged_user_actions = 0
             for user in target_users:
-                result = self._reconcile_provider_user(
+                if self._stage_provider_user_actions(
                     provider_id=provider_id,
                     user=user,
                     actor=actor,
                     occurred_at=occurred_at,
                     run_id=run_id,
-                )
-                if result is None:
-                    continue
-                reconciled_users += 1
-                external_id = result["external_id"]
-                if external_id is None or user.status != UserStatus.ACTIVE:
+                ):
+                    staged_user_actions += 1
+
+            user_action_results = self._process_provider_action_queue(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                action_types=(
+                    ProviderActionType.UPSERT_USER,
+                    ProviderActionType.REACTIVATE_USER,
+                    ProviderActionType.DEACTIVATE_USER,
+                ),
+                force_retry=force_retry,
+            )
+
+            desired_group_memberships = self._desired_group_memberships(provider_id)
+            matched_bindings: list[ProviderProjectionBinding] = []
+            for user in target_users:
+                link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+                if link is None or link.external_id is None or user.status != UserStatus.ACTIVE:
                     continue
                 for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider_id):
-                    desired_group_memberships.setdefault(rule.target_id, set()).add(external_id)
                     matched_bindings.append(
                         ProviderProjectionBinding(
                             provider_id=provider_id,
@@ -830,7 +850,7 @@ class IdentityLifecycleService:
                             target_type=ProjectionTargetType.GROUP,
                             target_id=rule.target_id,
                             binding_key=rule.rule_id,
-                            desired_hash=self._hash_values([external_id]),
+                            desired_hash=self._hash_values([link.external_id]),
                             observed_hash=None,
                             status="pending",
                             last_reconciled_at=None,
@@ -838,27 +858,42 @@ class IdentityLifecycleService:
                         )
                     )
 
+            staged_group_actions = 0
             for group_external_id, desired_member_external_ids in sorted(desired_group_memberships.items()):
-                result = connector.reconcile_group_memberships(
-                    group_external_id=group_external_id,
-                    desired_member_external_ids=desired_member_external_ids,
-                    correlation_id=run_id,
-                )
-                self.store.append_audit_event(
-                    event_type="PROVIDER_GROUP_RECONCILED",
-                    actor=actor,
+                self._enqueue_provider_action(
+                    provider_id=provider_id,
+                    action_type=ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,
+                    idempotency_key=f"group:{group_external_id}:membership",
                     subject_id=group_external_id,
-                    payload={
-                        "provider": provider_id.value,
-                        "result": result.to_dict(),
-                    },
+                    correlation_id=run_id,
                     occurred_at=occurred_at,
+                    payload={
+                        "group_external_id": group_external_id,
+                        "members": ",".join(sorted(desired_member_external_ids)),
+                    },
+                    actor=actor,
                 )
+                staged_group_actions += 1
+
+            group_action_results = self._process_provider_action_queue(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                action_types=(ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,),
+                force_retry=force_retry,
+            )
+
+            connector = self._require_connector(provider_id)
             for binding in matched_bindings:
-                observed_member_ids = connector.list_group_members(binding.target_id)
-                observed_hash = self._hash_values(
-                    [binding.user_id] if observed_member_ids else []
+                link = self.store.get_external_identity_link(user_id=binding.user_id, provider_id=provider_id)
+                if link is None or link.external_id is None:
+                    continue
+                group_action = self.store.get_provider_action(
+                    provider_id=provider_id,
+                    idempotency_key=f"group:{binding.target_id}:membership",
                 )
+                observed_member_ids = connector.list_group_members(binding.target_id)
                 self.store.upsert_projection_binding(
                     ProviderProjectionBinding(
                         provider_id=binding.provider_id,
@@ -867,8 +902,12 @@ class IdentityLifecycleService:
                         target_id=binding.target_id,
                         binding_key=binding.binding_key,
                         desired_hash=binding.desired_hash,
-                        observed_hash=observed_hash,
-                        status="in_sync",
+                        observed_hash=self._hash_values(sorted(observed_member_ids)),
+                        status=(
+                            "in_sync"
+                            if link.external_id in observed_member_ids
+                            else group_action.status.value if group_action else "pending"
+                        ),
                         last_reconciled_at=occurred_at,
                         last_correlation_id=run_id,
                     )
@@ -882,8 +921,10 @@ class IdentityLifecycleService:
                 run_id=run_id,
                 last_error=None,
                 details={
-                    "users": str(reconciled_users),
-                    "projected_groups": str(len(desired_group_memberships)),
+                    "staged_user_actions": str(staged_user_actions),
+                    "processed_user_actions": str(user_action_results["processed"]),
+                    "staged_group_actions": str(staged_group_actions),
+                    "processed_group_actions": str(group_action_results["processed"]),
                 },
             )
             self.store.append_audit_event(
@@ -894,16 +935,20 @@ class IdentityLifecycleService:
                     "provider": provider_id.value,
                     "direction": SyncDirection.OUTBOUND.value,
                     "run_id": run_id,
-                    "users": reconciled_users,
-                    "projected_groups": len(desired_group_memberships),
+                    "staged_user_actions": staged_user_actions,
+                    "processed_user_actions": user_action_results["processed"],
+                    "staged_group_actions": staged_group_actions,
+                    "processed_group_actions": group_action_results["processed"],
                 },
                 occurred_at=occurred_at,
             )
             return {
                 "status": "success",
                 "run_id": run_id,
-                "users": reconciled_users,
-                "projected_groups": len(desired_group_memberships),
+                "staged_user_actions": staged_user_actions,
+                "processed_user_actions": user_action_results["processed"],
+                "staged_group_actions": staged_group_actions,
+                "processed_group_actions": group_action_results["processed"],
             }
         except Exception as exc:
             self._record_sync_state(
@@ -929,7 +974,7 @@ class IdentityLifecycleService:
             )
             raise
 
-    def _reconcile_provider_user(
+    def _stage_provider_user_actions(
         self,
         *,
         provider_id: ProviderId,
@@ -937,95 +982,432 @@ class IdentityLifecycleService:
         actor: str,
         occurred_at: datetime,
         run_id: str,
-    ) -> dict[str, str | None] | None:
-        connector = self._require_connector(provider_id)
+    ) -> bool:
         config = self.iam_config.providers[provider_id]
         link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
         if user.status == UserStatus.TERMINATED:
             if link is None:
-                return None
-            result = connector.deactivate_user(
-                external_id=link.external_id,
+                return False
+            self._enqueue_provider_action(
+                provider_id=provider_id,
+                action_type=ProviderActionType.DEACTIVATE_USER,
+                idempotency_key=f"user:{user.user_id}:deactivate",
+                subject_id=user.user_id,
                 correlation_id=run_id,
-                reason="canonical lifecycle terminated",
+                occurred_at=occurred_at,
+                external_id=link.external_id,
+                payload={
+                    "external_id": link.external_id,
+                    "reason": "canonical lifecycle terminated",
+                },
+                actor=actor,
             )
+            return True
+
+        desired = self._build_desired_provider_user(user=user, provider_id=provider_id)
+        if link is None and not config.auto_create_users:
+            return False
+        staged = False
+        if link is not None and link.status == ExternalIdentityStatus.INACTIVE:
+            self._enqueue_provider_action(
+                provider_id=provider_id,
+                action_type=ProviderActionType.REACTIVATE_USER,
+                idempotency_key=f"user:{user.user_id}:reactivate",
+                subject_id=user.user_id,
+                correlation_id=run_id,
+                occurred_at=occurred_at,
+                external_id=link.external_id,
+                payload={
+                    "external_id": link.external_id,
+                    "reason": "canonical lifecycle active",
+                },
+                actor=actor,
+            )
+            staged = True
+        if link is None or link.last_outbound_hash != desired.desired_hash() or link.status != ExternalIdentityStatus.ACTIVE:
+            self._enqueue_provider_action(
+                provider_id=provider_id,
+                action_type=ProviderActionType.UPSERT_USER,
+                idempotency_key=f"user:{user.user_id}:upsert",
+                subject_id=user.user_id,
+                correlation_id=run_id,
+                occurred_at=occurred_at,
+                external_id=link.external_id if link else None,
+                payload=self._serialize_desired_provider_user(desired),
+                actor=actor,
+            )
+            staged = True
+        return staged
+
+    def _enqueue_provider_action(
+        self,
+        *,
+        provider_id: ProviderId,
+        action_type: ProviderActionType,
+        idempotency_key: str,
+        subject_id: str,
+        correlation_id: str,
+        occurred_at: datetime,
+        payload: dict[str, str],
+        actor: str,
+        external_id: str | None = None,
+    ) -> ProviderActionRecord:
+        payload_items = tuple(sorted(payload.items()))
+        existing = self.store.get_provider_action(provider_id=provider_id, idempotency_key=idempotency_key)
+        if existing is None:
+            action = self.store.create_provider_action(
+                ProviderActionRecord(
+                    action_id=None,
+                    provider_id=provider_id,
+                    action_type=action_type,
+                    idempotency_key=idempotency_key,
+                    subject_id=subject_id,
+                    correlation_id=correlation_id,
+                    status=ProviderActionStatus.PENDING,
+                    attempt_count=0,
+                    payload=payload_items,
+                    external_id=external_id,
+                    next_attempt_at=occurred_at,
+                    created_at=occurred_at,
+                    updated_at=occurred_at,
+                )
+            )
+            self.store.append_audit_event(
+                event_type="PROVIDER_ACTION_QUEUED",
+                actor=actor,
+                subject_id=subject_id,
+                payload={
+                    "provider": provider_id.value,
+                    "action_id": action.action_id,
+                    "requested_action": action_type.value,
+                    "idempotency_key": idempotency_key,
+                    "payload": payload,
+                },
+                occurred_at=occurred_at,
+            )
+            return action
+
+        same_payload = (
+            existing.action_type == action_type
+            and existing.payload == payload_items
+            and existing.external_id == external_id
+        )
+        if same_payload and existing.status == ProviderActionStatus.SUCCEEDED:
+            return existing
+
+        updated = ProviderActionRecord(
+            action_id=existing.action_id,
+            provider_id=provider_id,
+            action_type=action_type,
+            idempotency_key=idempotency_key,
+            subject_id=subject_id,
+            correlation_id=correlation_id,
+            status=ProviderActionStatus.PENDING,
+            attempt_count=existing.attempt_count if same_payload else 0,
+            payload=payload_items,
+            external_id=external_id,
+            next_attempt_at=occurred_at,
+            last_attempted_at=existing.last_attempted_at,
+            last_error=None,
+            created_at=existing.created_at,
+            updated_at=occurred_at,
+        )
+        self.store.update_provider_action(updated)
+        self.store.append_audit_event(
+            event_type="PROVIDER_ACTION_QUEUED",
+            actor=actor,
+            subject_id=subject_id,
+            payload={
+                "provider": provider_id.value,
+                "action_id": existing.action_id,
+                "requested_action": action_type.value,
+                "idempotency_key": idempotency_key,
+                "payload": payload,
+                "requeued": True,
+            },
+            occurred_at=occurred_at,
+        )
+        return updated
+
+    def _process_provider_action_queue(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+        run_id: str,
+        action_types: tuple[ProviderActionType, ...],
+        force_retry: bool,
+    ) -> dict[str, int]:
+        processed = 0
+        succeeded = 0
+        retried = 0
+        failed = 0
+        queued_actions = self.store.list_provider_actions(
+            provider_id=provider_id,
+            statuses=(ProviderActionStatus.PENDING, ProviderActionStatus.RETRY_SCHEDULED),
+        )
+        for action in queued_actions:
+            if action.action_type not in action_types:
+                continue
+            if (
+                action.status == ProviderActionStatus.RETRY_SCHEDULED
+                and not force_retry
+                and action.next_attempt_at is not None
+                and action.next_attempt_at > occurred_at
+            ):
+                continue
+            processed += 1
+            processing = ProviderActionRecord(
+                action_id=action.action_id,
+                provider_id=action.provider_id,
+                action_type=action.action_type,
+                idempotency_key=action.idempotency_key,
+                subject_id=action.subject_id,
+                correlation_id=run_id,
+                status=ProviderActionStatus.PROCESSING,
+                attempt_count=action.attempt_count,
+                payload=action.payload,
+                external_id=action.external_id,
+                next_attempt_at=action.next_attempt_at,
+                last_attempted_at=occurred_at,
+                last_error=action.last_error,
+                created_at=action.created_at,
+                updated_at=occurred_at,
+            )
+            self.store.update_provider_action(processing)
+            result = self._execute_provider_action(
+                action=processing,
+                actor=actor,
+                occurred_at=occurred_at,
+                correlation_id=run_id,
+            )
+            attempts = action.attempt_count + 1
+            if result.success:
+                succeeded += 1
+                self.store.update_provider_action(
+                    ProviderActionRecord(
+                        action_id=processing.action_id,
+                        provider_id=processing.provider_id,
+                        action_type=processing.action_type,
+                        idempotency_key=processing.idempotency_key,
+                        subject_id=processing.subject_id,
+                        correlation_id=run_id,
+                        status=ProviderActionStatus.SUCCEEDED,
+                        attempt_count=attempts,
+                        payload=processing.payload,
+                        external_id=result.external_id or processing.external_id,
+                        next_attempt_at=None,
+                        last_attempted_at=occurred_at,
+                        last_error=None,
+                        created_at=processing.created_at,
+                        updated_at=occurred_at,
+                    )
+                )
+            else:
+                retry_status = (
+                    ProviderActionStatus.FAILED
+                    if attempts >= self.MAX_PROVIDER_ACTION_ATTEMPTS
+                    else ProviderActionStatus.RETRY_SCHEDULED
+                )
+                if retry_status == ProviderActionStatus.RETRY_SCHEDULED:
+                    retried += 1
+                else:
+                    failed += 1
+                self.store.update_provider_action(
+                    ProviderActionRecord(
+                        action_id=processing.action_id,
+                        provider_id=processing.provider_id,
+                        action_type=processing.action_type,
+                        idempotency_key=processing.idempotency_key,
+                        subject_id=processing.subject_id,
+                        correlation_id=run_id,
+                        status=retry_status,
+                        attempt_count=attempts,
+                        payload=processing.payload,
+                        external_id=processing.external_id,
+                        next_attempt_at=(
+                            occurred_at + timedelta(seconds=self._provider_action_retry_delay_seconds(attempts))
+                            if retry_status == ProviderActionStatus.RETRY_SCHEDULED
+                            else None
+                        ),
+                        last_attempted_at=occurred_at,
+                        last_error=result.error or "provider action failed",
+                        created_at=processing.created_at,
+                        updated_at=occurred_at,
+                    )
+                )
             self.store.append_audit_event(
                 event_type="PROVIDER_ACTION_RESULT",
                 actor=actor,
-                subject_id=user.user_id,
+                subject_id=processing.subject_id,
                 payload={
                     "provider": provider_id.value,
-                    "requested_action": "deactivate_user",
+                    "action_id": processing.action_id,
+                    "requested_action": processing.action_type.value,
+                    "attempt_count": attempts,
                     "result": result.to_dict(),
                 },
                 occurred_at=occurred_at,
             )
-            if result.success:
+        return {
+            "processed": processed,
+            "succeeded": succeeded,
+            "retried": retried,
+            "failed": failed,
+        }
+
+    def _execute_provider_action(
+        self,
+        *,
+        action: ProviderActionRecord,
+        actor: str,
+        occurred_at: datetime,
+        correlation_id: str,
+    ) -> object:
+        connector = self._require_connector(action.provider_id)
+        payload = dict(action.payload)
+        if action.action_type == ProviderActionType.UPSERT_USER:
+            desired = self._deserialize_desired_provider_user(action.provider_id, payload)
+            result = connector.upsert_user(desired, correlation_id=correlation_id)
+            if result.success and result.external_id is not None:
+                link = self.store.get_external_identity_link(
+                    user_id=desired.user_id,
+                    provider_id=action.provider_id,
+                )
                 self.store.upsert_external_identity_link(
                     ExternalIdentityLink(
-                        user_id=user.user_id,
-                        provider_id=provider_id,
-                        external_id=link.external_id,
-                        external_username=link.external_username,
-                        email=link.email,
-                        status=ExternalIdentityStatus.INACTIVE,
+                        user_id=desired.user_id,
+                        provider_id=action.provider_id,
+                        external_id=result.external_id,
+                        external_username=desired.username,
+                        email=desired.email,
+                        status=ExternalIdentityStatus.ACTIVE,
                         last_synced_at=occurred_at,
-                        last_profile_hash=link.last_profile_hash,
-                        last_outbound_hash=link.last_outbound_hash,
-                        metadata=link.metadata,
+                        last_profile_hash=link.last_profile_hash if link else None,
+                        last_outbound_hash=desired.desired_hash(),
+                        metadata=self._desired_metadata(desired),
                     )
                 )
-            return {"external_id": link.external_id}
+            return result
 
-        desired = self._build_desired_provider_user(user=user, provider_id=provider_id)
-        if link is None and not config.auto_create_users:
-            return None
-        if link is not None and link.status == ExternalIdentityStatus.INACTIVE:
-            reactivation = connector.reactivate_user(
-                external_id=link.external_id,
-                correlation_id=run_id,
-                reason="canonical lifecycle active",
+        if action.action_type == ProviderActionType.DEACTIVATE_USER:
+            result = connector.deactivate_user(
+                external_id=payload["external_id"],
+                correlation_id=correlation_id,
+                reason=payload["reason"],
             )
-            self.store.append_audit_event(
-                event_type="PROVIDER_ACTION_RESULT",
-                actor=actor,
-                subject_id=user.user_id,
-                payload={
-                    "provider": provider_id.value,
-                    "requested_action": "reactivate_user",
-                    "result": reactivation.to_dict(),
-                },
-                occurred_at=occurred_at,
+            if result.success:
+                link = self.store.get_external_identity_link(
+                    user_id=action.subject_id,
+                    provider_id=action.provider_id,
+                )
+                if link is not None:
+                    self.store.upsert_external_identity_link(
+                        ExternalIdentityLink(
+                            user_id=link.user_id,
+                            provider_id=link.provider_id,
+                            external_id=link.external_id,
+                            external_username=link.external_username,
+                            email=link.email,
+                            status=ExternalIdentityStatus.INACTIVE,
+                            last_synced_at=occurred_at,
+                            last_profile_hash=link.last_profile_hash,
+                            last_outbound_hash=link.last_outbound_hash,
+                            metadata=link.metadata,
+                        )
+                    )
+            return result
+
+        if action.action_type == ProviderActionType.REACTIVATE_USER:
+            result = connector.reactivate_user(
+                external_id=payload["external_id"],
+                correlation_id=correlation_id,
+                reason=payload["reason"],
             )
-        result = connector.upsert_user(desired, correlation_id=run_id)
+            if result.success:
+                link = self.store.get_external_identity_link(
+                    user_id=action.subject_id,
+                    provider_id=action.provider_id,
+                )
+                if link is not None:
+                    self.store.upsert_external_identity_link(
+                        ExternalIdentityLink(
+                            user_id=link.user_id,
+                            provider_id=link.provider_id,
+                            external_id=link.external_id,
+                            external_username=link.external_username,
+                            email=link.email,
+                            status=ExternalIdentityStatus.ACTIVE,
+                            last_synced_at=occurred_at,
+                            last_profile_hash=link.last_profile_hash,
+                            last_outbound_hash=link.last_outbound_hash,
+                            metadata=link.metadata,
+                        )
+                    )
+            return result
+
+        result = connector.reconcile_group_memberships(
+            group_external_id=payload["group_external_id"],
+            desired_member_external_ids=set(
+                item for item in payload.get("members", "").split(",") if item
+            ),
+            correlation_id=correlation_id,
+        )
         self.store.append_audit_event(
-            event_type="PROVIDER_ACTION_RESULT",
+            event_type="PROVIDER_GROUP_RECONCILED",
             actor=actor,
-            subject_id=user.user_id,
+            subject_id=payload["group_external_id"],
             payload={
-                "provider": provider_id.value,
-                "requested_action": "upsert_user",
+                "provider": action.provider_id.value,
                 "result": result.to_dict(),
             },
             occurred_at=occurred_at,
         )
-        if not result.success or result.external_id is None:
-            return {"external_id": link.external_id if link else None}
-        self.store.upsert_external_identity_link(
-            ExternalIdentityLink(
-                user_id=user.user_id,
-                provider_id=provider_id,
-                external_id=result.external_id,
-                external_username=desired.username,
-                email=desired.email,
-                status=ExternalIdentityStatus.ACTIVE,
-                last_synced_at=occurred_at,
-                last_profile_hash=link.last_profile_hash if link else None,
-                last_outbound_hash=desired.desired_hash(),
-                metadata=self._desired_metadata(desired),
-            )
+        return result
+
+    def _serialize_desired_provider_user(self, desired: DesiredProviderUser) -> dict[str, str]:
+        payload = {
+            "user_id": desired.user_id,
+            "username": desired.username,
+            "display_name": desired.display_name,
+            "status": desired.status,
+        }
+        if desired.external_id:
+            payload["external_id"] = desired.external_id
+        if desired.email:
+            payload["email"] = desired.email
+        if desired.department:
+            payload["department"] = desired.department
+        if desired.manager_external_id:
+            payload["manager_external_id"] = desired.manager_external_id
+        for key, value in desired.attributes:
+            payload[f"attr:{key}"] = value
+        return payload
+
+    def _deserialize_desired_provider_user(
+        self,
+        provider_id: ProviderId,
+        payload: dict[str, str],
+    ) -> DesiredProviderUser:
+        return DesiredProviderUser(
+            user_id=payload["user_id"],
+            provider_id=provider_id,
+            external_id=payload.get("external_id"),
+            username=payload["username"],
+            email=payload.get("email"),
+            display_name=payload["display_name"],
+            department=payload.get("department"),
+            manager_external_id=payload.get("manager_external_id"),
+            status=payload["status"],
+            attributes=tuple(
+                sorted(
+                    (key.removeprefix("attr:"), value)
+                    for key, value in payload.items()
+                    if key.startswith("attr:")
+                )
+            ),
         )
-        return {"external_id": result.external_id}
 
     def _reconcile_user_to_outbound_providers(
         self,
@@ -1045,6 +1427,7 @@ class IdentityLifecycleService:
                 actor=actor,
                 occurred_at=occurred_at,
                 user_ids={user_id},
+                force_retry=False,
             )
             log_structured(
                 self.logger,
@@ -1802,6 +2185,10 @@ class IdentityLifecycleService:
     def _hash_values(values: list[str]) -> str:
         canonical = "|".join(sorted(values))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _provider_action_retry_delay_seconds(attempt_count: int) -> int:
+        return min(300, 30 * (2 ** max(0, attempt_count - 1)))
 
     @staticmethod
     def _utcnow() -> datetime:
