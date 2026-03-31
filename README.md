@@ -16,13 +16,13 @@ IT and Systems Engineers are often expected to automate lifecycle tasks that tou
 - SQLite-backed state storage
 - durable outbound provider action queue with retry state
 - append-only audit events with trigger-based immutability and hash chaining
-- a simple CLI to demo real lifecycle flows
+- a local web client for interactive lifecycle flows, plus CLI commands for scripted demos
 - automated tests covering baseline access, provider linking, sync, projection, ReBAC, migration, deprovisioning, break-glass expiry, and audit behavior
 
 ## Architecture
 
 ```text
-CLI / Web UI
+Web client / CLI
   -> application service
     -> domain policy model
     -> canonical identity + relationship model
@@ -74,7 +74,7 @@ identity-lifecycle-lab/
 
 ## Quick start
 
-Create a virtual environment, install the package, and initialize a fresh database:
+Create a virtual environment, install the package, initialize a fresh database, and launch the local Web client:
 
 ```bash
 cd identity-lifecycle-lab
@@ -82,11 +82,22 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 python -m identity_lifecycle_lab init-db
+identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
+
+Then open `http://127.0.0.1:8000`.
 
 The default database path is `state/identity-lifecycle-lab.db`. Override it with `--db-path` when needed.
 
-## Demo flows
+If you prefer the module entry point instead of the installed script:
+
+```bash
+python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
+```
+
+## CLI demo flows
+
+If you want scripted examples after the Web client is running, use the CLI commands below.
 
 Import sample users and inspect their baseline access:
 
@@ -297,20 +308,20 @@ Internal policy is not defined in Okta groups or Entra directory roles. Instead:
 
 The current repo models provider projection through group membership because it is simple, auditable, and testable with fake clients. The design is intended to support richer provider-specific targets later without moving provider semantics into the core domain model.
 
-## Web UI
+## Web client
 
-The project now includes a lightweight server-rendered GUI on top of the same lifecycle service used by the CLI.
+The project includes a lightweight server-rendered Web client on top of the same lifecycle service used by the CLI.
 
-Start the web UI:
-
-```bash
-python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
-```
-
-You can also use the installed script entry point:
+If your environment is already set up and you only need to relaunch the Web client:
 
 ```bash
 identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
+```
+
+You can also use the module entry point:
+
+```bash
+python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db --port 8000
 ```
 
 Then open `http://127.0.0.1:8000`.
