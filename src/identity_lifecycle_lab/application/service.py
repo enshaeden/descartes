@@ -47,6 +47,9 @@ from identity_lifecycle_lab.domain.rbac import RbacCatalog
 from identity_lifecycle_lab.logging_utils import log_structured
 
 
+_MISSING = object()
+
+
 class IdentityLifecycleService:
     """Coordinate lifecycle, reconciliation, sync, and authorization changes."""
 
@@ -689,6 +692,31 @@ class IdentityLifecycleService:
         log_structured(self.logger, "user_profile_updated", user_id=user.user_id, actor=actor)
         return self.get_user_state(user.user_id)
 
+    def patch_user_profile(
+        self,
+        *,
+        user_id: str,
+        name: str | None = None,
+        email: str | None | object = _MISSING,
+        department: str | None = None,
+        manager: str | None = None,
+        role: str | None = None,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Apply a partial user-profile update through the canonical update flow."""
+        user = self._require_user(user_id)
+        return self.update_user_profile(
+            user_id=user.user_id,
+            name=user.name if name is None else name,
+            email=user.email if email is _MISSING else email,
+            department=user.department if department is None else department,
+            manager=user.manager if manager is None else manager,
+            role=user.role if role is None else role,
+            actor=actor,
+            occurred_at=occurred_at,
+        )
+
     def list_users(self) -> list[dict[str, str | None]]:
         """Return all users in the system."""
         return [user.to_dict() for user in self.store.list_users()]
@@ -1105,6 +1133,29 @@ class IdentityLifecycleService:
             )
         return self.get_group_state(existing.group_id)
 
+    def patch_group(
+        self,
+        *,
+        group_id: str,
+        name: str | None = None,
+        description: str | None | object = _MISSING,
+        org_unit_id: str | None | object = _MISSING,
+        source: str | object = _MISSING,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Apply a partial group update through the canonical group-edit flow."""
+        group = self._require_group(group_id)
+        return self.update_group(
+            group_id=group.group_id,
+            name=group.name if name is None else name,
+            description=group.description if description is _MISSING else description,
+            org_unit_id=group.org_unit_id if org_unit_id is _MISSING else org_unit_id,
+            source=group.source if source is _MISSING else str(source),
+            actor=actor,
+            occurred_at=occurred_at,
+        )
+
     def add_group_member(
         self,
         *,
@@ -1326,6 +1377,69 @@ class IdentityLifecycleService:
                 continue
             resources.append(payload)
         return {"filters": filters, "resources": resources}
+
+    def update_resource_metadata(
+        self,
+        *,
+        resource_id: str,
+        display_name: str | None = None,
+        external_resource_id: str | None | object = _MISSING,
+        org_unit_id: str | None | object = _MISSING,
+        attributes: dict[str, str] | None | object = _MISSING,
+        actor: str = "system",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Update editable canonical resource metadata."""
+        timestamp = occurred_at or self._utcnow()
+        resource = self._require_resource(resource_id)
+        normalized_display_name = (
+            resource.display_name
+            if display_name is None
+            else self._normalize_required("display_name", display_name)
+        )
+        normalized_external_resource_id = (
+            resource.external_resource_id
+            if external_resource_id is _MISSING
+            else self._normalize_optional("external_resource_id", external_resource_id)
+        )
+        normalized_org_unit_id = (
+            resource.org_unit_id
+            if org_unit_id is _MISSING
+            else self._normalize_optional("org_unit_id", org_unit_id)
+        )
+        if normalized_org_unit_id is not None and self.store.get_org_unit(normalized_org_unit_id) is None:
+            raise NotFoundError(f"Org unit '{normalized_org_unit_id}' was not found.")
+        normalized_attributes = (
+            resource.attributes
+            if attributes is _MISSING
+            else self._normalize_string_mapping("attributes", attributes)
+        )
+
+        updated = ResourceRecord(
+            resource_id=resource.resource_id,
+            resource_type=resource.resource_type,
+            display_name=normalized_display_name,
+            app_id=resource.app_id,
+            external_resource_id=normalized_external_resource_id,
+            org_unit_id=normalized_org_unit_id,
+            created_at=resource.created_at,
+            updated_at=timestamp,
+            attributes=normalized_attributes,
+        )
+        changes = self._resource_changes(previous=resource, updated=updated)
+        if not changes:
+            return {"resource": resource.to_dict()}
+
+        with self.store.transaction():
+            self.store.upsert_resource(updated)
+            self.store.append_audit_event(
+                event_type="RESOURCE_UPDATED",
+                actor=actor,
+                subject_id=resource.resource_id,
+                payload={"changes": changes},
+                occurred_at=timestamp,
+            )
+        return {"resource": updated.to_dict()}
 
     def add_manual_permission_grant(
         self,
@@ -3425,6 +3539,21 @@ class IdentityLifecycleService:
             changes[field_name] = {"previous": previous_value, "new": updated_value}
         return changes
 
+    def _resource_changes(
+        self,
+        *,
+        previous: ResourceRecord,
+        updated: ResourceRecord,
+    ) -> dict[str, dict[str, object]]:
+        changes: dict[str, dict[str, object]] = {}
+        for field_name in ("display_name", "external_resource_id", "org_unit_id", "attributes"):
+            previous_value = getattr(previous, field_name)
+            updated_value = getattr(updated, field_name)
+            if previous_value == updated_value:
+                continue
+            changes[field_name] = {"previous": previous_value, "new": updated_value}
+        return changes
+
     def _paginate_items(
         self,
         items: list[object],
@@ -3754,6 +3883,26 @@ class IdentityLifecycleService:
         normalized = self._normalize_optional("email", value)
         return normalized.lower() if normalized else None
 
+    def _normalize_string_mapping(
+        self,
+        field_name: str,
+        value: dict[str, str] | None | object,
+    ) -> tuple[tuple[str, str], ...]:
+        if value is None:
+            return ()
+        if not isinstance(value, dict):
+            raise DomainValidationError(f"Field '{field_name}' must be an object.")
+        normalized: list[tuple[str, str]] = []
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                raise DomainValidationError(f"Field '{field_name}' contains an invalid key.")
+            if not isinstance(item, str) or not item.strip():
+                raise DomainValidationError(
+                    f"Field '{field_name}' contains an invalid value for key '{key}'."
+                )
+            normalized.append((key.strip(), item.strip()))
+        return tuple(sorted(normalized))
+
     def _resolve_group_member_type(self, value: str) -> GroupMemberType:
         normalized = self._normalize_required("member_type", value)
         try:
@@ -3774,6 +3923,12 @@ class IdentityLifecycleService:
         if group is None:
             raise NotFoundError(f"Group '{group_id}' was not found.")
         return group
+
+    def _require_resource(self, resource_id: str) -> ResourceRecord:
+        resource = self.store.get_resource(self._normalize_required("resource_id", resource_id))
+        if resource is None:
+            raise NotFoundError(f"Resource '{resource_id}' was not found.")
+        return resource
 
     def _require_org_unit(self, org_unit_id: str) -> OrgUnitRecord:
         org_unit = self.store.get_org_unit(self._normalize_required("org_unit_id", org_unit_id))

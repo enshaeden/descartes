@@ -233,6 +233,18 @@ Depending on the method, the service reads or writes:
   - audit events
   - provider-action / projection state through outbound reconciliation
 
+### `patch_user_profile(...)`
+
+- Purpose: apply a partial user-profile change while reusing `update_user_profile(...)` for validation, audit, reconciliation, and side effects.
+- Major inputs: `user_id`, any subset of `name`, `email`, `department`, `manager`, `role`, plus optional `actor`, `occurred_at`.
+- Major outputs: `get_user_state(user_id)`.
+- Important side effects:
+  - resolves omitted fields from current canonical state
+  - delegates all persistence and reconciliation behavior to `update_user_profile(...)`
+- Audit behavior: inherited from `update_user_profile(...)`.
+- Reconciliation behavior: inherited from `update_user_profile(...)`.
+- Related persistence areas: same areas as `update_user_profile(...)`.
+
 ### `add_manual_permission_grant(...)`
 
 - Purpose: grant durable operator-managed access outside the break-glass flow.
@@ -464,6 +476,7 @@ These methods are also part of the operator-facing internal API because the curr
 | `get_group_state(group_id)` | Return one group's metadata, memberships, mappings, relationships, projection, and drift. | Rich group state dict. | None. | None. | None directly. |
 | `create_group(...)` | Create a control-plane-managed canonical group. | `get_group_state(...)`. | Persists a new group. | Appends `GROUP_CREATED`. | None directly. |
 | `update_group(...)` | Update an editable control-plane-managed group. | `get_group_state(...)`. | Updates group metadata if changed. | Appends `GROUP_UPDATED` when changes exist. | None directly. |
+| `patch_group(...)` | Apply a partial group update through the canonical group-edit flow. | `get_group_state(...)`. | Resolves omitted fields from current state before delegating to `update_group(...)`. | Inherited from `update_group(...)`. | None directly. |
 | `add_group_member(...)` | Add a manual direct user or nested-group membership. | `get_group_state(...)`. | Persists a manual membership. | Appends `GROUP_MEMBER_ADDED`. | None directly. |
 | `remove_group_member(...)` | Remove a manual direct membership. | `get_group_state(...)`. | Deletes a manual membership. | Appends `GROUP_MEMBER_REMOVED`. | None directly. |
 
@@ -474,6 +487,7 @@ These methods are also part of the operator-facing internal API because the curr
 | `list_permissions(**filters)` | Alias for `search_permissions(...)`. | Same as `search_permissions(...)`. | None. | None. | None. |
 | `search_permissions(...)` | Return filtered permission records for operator views. | Filter echo, `view`, `views`, paginated `permissions`, counts, `resource_catalog`. | None. | None. | None directly. |
 | `search_resources(...)` | Return filtered canonical resource records. | `{"filters": ..., "resources": [...]}`. | None. | None. | None. |
+| `update_resource_metadata(...)` | Update editable canonical resource metadata. | `{"resource": {...}}`. | Persists updated resource metadata when changed. | Appends `RESOURCE_UPDATED` when changes exist. | None directly. |
 
 ### Compare workflows
 

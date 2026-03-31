@@ -11,6 +11,7 @@ from pathlib import Path
 
 from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
 
+from identity_lifecycle_lab.api import create_api_blueprint, json_error_response
 from identity_lifecycle_lab.bootstrap import build_service
 from identity_lifecycle_lab.cli import DEFAULT_DB_PATH
 from identity_lifecycle_lab.domain.exceptions import IdentityLifecycleError, NotFoundError
@@ -39,6 +40,7 @@ def create_app(
     resolved_database_path = database_path or DEFAULT_DB_PATH
     service = build_service(config_dir=resolved_config_dir, database_path=resolved_database_path)
     app.extensions["identity_lifecycle_service"] = service
+    app.register_blueprint(create_api_blueprint())
     logger = logging.getLogger("identity_lifecycle_lab.web")
     navigation = [
         {"label": "Overview", "endpoint": "overview", "endpoints": ("overview",)},
@@ -65,6 +67,8 @@ def create_app(
     @app.before_request
     def validate_csrf() -> None:
         """Validate CSRF tokens on state-changing requests."""
+        if _is_api_request():
+            return
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             expected = session.get("_csrf_token")
             provided = request.form.get("_csrf_token")
@@ -85,6 +89,8 @@ def create_app(
     @app.errorhandler(NotFoundError)
     def handle_not_found(exc: NotFoundError):
         """Render a friendly not-found page for missing resources."""
+        if _is_api_request():
+            return json_error_response(status=404, code="not_found", message=str(exc))
         return (
             render_template(
                 "error.html",
@@ -98,6 +104,12 @@ def create_app(
     @app.errorhandler(400)
     def handle_bad_request(exc):
         """Render invalid request errors without a raw traceback."""
+        if _is_api_request():
+            return json_error_response(
+                status=400,
+                code="bad_request",
+                message=getattr(exc, "description", str(exc)),
+            )
         return (
             render_template(
                 "error.html",
@@ -106,6 +118,44 @@ def create_app(
                 error_message=getattr(exc, "description", str(exc)),
             ),
             400,
+        )
+
+    @app.errorhandler(404)
+    def handle_route_not_found(exc):
+        """Render a friendly 404 page or JSON error for unknown routes."""
+        if _is_api_request():
+            return json_error_response(
+                status=404,
+                code="not_found",
+                message=getattr(exc, "description", "The requested resource was not found."),
+            )
+        return (
+            render_template(
+                "error.html",
+                page_title="Not Found",
+                error_title="Resource Not Found",
+                error_message=getattr(exc, "description", str(exc)),
+            ),
+            404,
+        )
+
+    @app.errorhandler(405)
+    def handle_method_not_allowed(exc):
+        """Return JSON for API method errors without affecting HTML flows."""
+        if _is_api_request():
+            return json_error_response(
+                status=405,
+                code="method_not_allowed",
+                message=getattr(exc, "description", str(exc)),
+            )
+        return (
+            render_template(
+                "error.html",
+                page_title="Method Not Allowed",
+                error_title="Method Not Allowed",
+                error_message=getattr(exc, "description", str(exc)),
+            ),
+            405,
         )
 
     @app.get("/")
@@ -811,6 +861,11 @@ def _format_access_label(access: dict[str, object]) -> str:
     if isinstance(resource_type, str) and isinstance(resource_id, str):
         return f"{app_id} {resource_type} {resource_id} ({permission})"
     return f"{app_id}:{permission}"
+
+
+def _is_api_request() -> bool:
+    """Return True when the active request targets the JSON API."""
+    return request.path.startswith("/api/")
 
 
 if __name__ == "__main__":

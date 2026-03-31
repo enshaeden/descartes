@@ -1,0 +1,982 @@
+openapi: 3.1.0
+info:
+  title: identity-lifecycle-lab JSON REST API
+  version: v1
+  description: >
+    Versioned JSON API for the IAM control-plane functionality implemented in
+    identity-lifecycle-lab. This specification covers only the /api/v1 routes.
+servers:
+  - url: /api/v1
+tags:
+  - name: users
+  - name: groups
+  - name: permissions
+  - name: compare
+  - name: sync
+  - name: audit
+  - name: health
+paths:
+  /api/v1/healthz:
+    get:
+      tags: [health]
+      summary: Versioned API health probe
+      responses:
+        '200':
+          description: API is reachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /api/v1/users:
+    get:
+      tags: [users]
+      summary: List users
+      parameters:
+        - $ref: '#/components/parameters/user_id_filter'
+        - $ref: '#/components/parameters/name_filter'
+        - $ref: '#/components/parameters/email_filter'
+        - $ref: '#/components/parameters/role_filter'
+        - $ref: '#/components/parameters/status_filter'
+        - $ref: '#/components/parameters/department_filter'
+        - $ref: '#/components/parameters/manager_filter'
+        - $ref: '#/components/parameters/linked_provider_filter'
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200':
+          description: User collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [users]
+      summary: Create a canonical user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/users/{user_id}:
+    get:
+      tags: [users]
+      summary: Return full user state
+      parameters:
+        - $ref: '#/components/parameters/user_id'
+      responses:
+        '200':
+          description: User state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [users]
+      summary: Partially update mutable user profile fields
+      parameters:
+        - $ref: '#/components/parameters/user_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatchRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/users/{user_id}/role:
+    post:
+      tags: [users]
+      summary: Change a user role
+      parameters:
+        - $ref: '#/components/parameters/user_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleChangeRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/users/{user_id}/terminate:
+    post:
+      tags: [users]
+      summary: Terminate a user
+      parameters:
+        - $ref: '#/components/parameters/user_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LifecycleActionRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/users/{user_id}/reactivate:
+    post:
+      tags: [users]
+      summary: Reactivate a user
+      parameters:
+        - $ref: '#/components/parameters/user_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LifecycleActionRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/groups:
+    get:
+      tags: [groups]
+      summary: List groups
+      parameters:
+        - $ref: '#/components/parameters/group_id_filter'
+        - $ref: '#/components/parameters/name_filter'
+        - $ref: '#/components/parameters/provider_filter'
+        - $ref: '#/components/parameters/source_filter'
+        - $ref: '#/components/parameters/org_unit_filter'
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200':
+          description: Group collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+    post:
+      tags: [groups]
+      summary: Create a canonical group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupCreateRequest'
+      responses:
+        '201':
+          description: Group created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/groups/{group_id}:
+    get:
+      tags: [groups]
+      summary: Return full group state
+      parameters:
+        - $ref: '#/components/parameters/group_id'
+      responses:
+        '200':
+          description: Group state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupState'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [groups]
+      summary: Partially update mutable group metadata
+      parameters:
+        - $ref: '#/components/parameters/group_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupPatchRequest'
+      responses:
+        '200':
+          description: Updated group state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/groups/{group_id}/members:
+    post:
+      tags: [groups]
+      summary: Add a direct user or nested-group member
+      parameters:
+        - $ref: '#/components/parameters/group_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupMembershipRequest'
+      responses:
+        '200':
+          description: Updated group state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [groups]
+      summary: Remove a manual direct member
+      parameters:
+        - $ref: '#/components/parameters/group_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupMembershipRequest'
+      responses:
+        '200':
+          description: Updated group state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GroupState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/permissions:
+    get:
+      tags: [permissions]
+      summary: List effective or source-specific permission records
+      parameters:
+        - $ref: '#/components/parameters/view_filter'
+        - $ref: '#/components/parameters/principal_filter'
+        - $ref: '#/components/parameters/app_filter'
+        - $ref: '#/components/parameters/resource_type_filter'
+        - $ref: '#/components/parameters/resource_id_filter'
+        - $ref: '#/components/parameters/permission_filter'
+        - $ref: '#/components/parameters/source_filter'
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/per_page'
+      responses:
+        '200':
+          description: Permission collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/permissions/grants:
+    post:
+      tags: [permissions]
+      summary: Add a durable manual permission grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PermissionGrantRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [permissions]
+      summary: Remove a durable manual permission grant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PermissionGrantRemoveRequest'
+      responses:
+        '200':
+          description: Updated user state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/resources:
+    get:
+      tags: [permissions]
+      summary: List canonical resources
+      parameters:
+        - $ref: '#/components/parameters/app_filter'
+        - $ref: '#/components/parameters/resource_type_filter'
+        - $ref: '#/components/parameters/resource_id_filter'
+        - $ref: '#/components/parameters/query_filter'
+      responses:
+        '200':
+          description: Resource collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/resources/{resource_id}:
+    patch:
+      tags: [permissions]
+      summary: Update editable canonical resource metadata
+      description: >
+        The path parameter must be URL-encoded when the canonical resource_id
+        contains slashes.
+      parameters:
+        - $ref: '#/components/parameters/resource_id_path'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResourcePatchRequest'
+      responses:
+        '200':
+          description: Updated resource metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceState'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/compare:
+    post:
+      tags: [compare]
+      summary: Run a supported comparison workflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompareRequest'
+      responses:
+        '200':
+          description: Comparison result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompareResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/sync/status:
+    get:
+      tags: [sync]
+      summary: Return connector health, sync state, backlog, and drift
+      responses:
+        '200':
+          description: Sync status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncStatus'
+  /api/v1/sync/providers/{provider_id}:
+    post:
+      tags: [sync]
+      summary: Run sync for one provider
+      parameters:
+        - $ref: '#/components/parameters/provider_id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncProviderRequest'
+      responses:
+        '200':
+          description: Provider sync summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/v1/sync/all:
+    post:
+      tags: [sync]
+      summary: Run sync for all configured providers
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActorRequest'
+      responses:
+        '200':
+          description: All-provider sync summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncAllSummary'
+  /api/v1/audit:
+    get:
+      tags: [audit]
+      summary: List recent audit events
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/event_type_filter'
+        - $ref: '#/components/parameters/actor_filter'
+        - $ref: '#/components/parameters/subject_id_filter'
+      responses:
+        '200':
+          description: Audit collection
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditCollection'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/v1/audit/verify:
+    get:
+      tags: [audit]
+      summary: Verify the immutable audit hash chain
+      responses:
+        '200':
+          description: Audit verification result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditVerifyResponse'
+components:
+  parameters:
+    user_id:
+      name: user_id
+      in: path
+      required: true
+      schema: {type: string}
+    group_id:
+      name: group_id
+      in: path
+      required: true
+      schema: {type: string}
+    provider_id:
+      name: provider_id
+      in: path
+      required: true
+      schema: {type: string, enum: [okta, entra]}
+    resource_id_path:
+      name: resource_id
+      in: path
+      required: true
+      schema: {type: string}
+    user_id_filter:
+      name: user_id
+      in: query
+      schema: {type: string}
+    group_id_filter:
+      name: group_id
+      in: query
+      schema: {type: string}
+    name_filter:
+      name: name
+      in: query
+      schema: {type: string}
+    email_filter:
+      name: email
+      in: query
+      schema: {type: string}
+    role_filter:
+      name: role
+      in: query
+      schema: {type: string}
+    status_filter:
+      name: status
+      in: query
+      schema: {type: string}
+    department_filter:
+      name: department
+      in: query
+      schema: {type: string}
+    manager_filter:
+      name: manager
+      in: query
+      schema: {type: string}
+    linked_provider_filter:
+      name: linked_provider
+      in: query
+      schema: {type: string}
+    provider_filter:
+      name: provider
+      in: query
+      schema: {type: string}
+    org_unit_filter:
+      name: org_unit
+      in: query
+      schema: {type: string}
+    source_filter:
+      name: source
+      in: query
+      schema: {type: string}
+    principal_filter:
+      name: principal
+      in: query
+      schema: {type: string}
+    app_filter:
+      name: app
+      in: query
+      schema: {type: string}
+    resource_type_filter:
+      name: resource_type
+      in: query
+      schema: {type: string}
+    resource_id_filter:
+      name: resource_id
+      in: query
+      schema: {type: string}
+    permission_filter:
+      name: permission
+      in: query
+      schema: {type: string}
+    query_filter:
+      name: query
+      in: query
+      schema: {type: string}
+    view_filter:
+      name: view
+      in: query
+      schema:
+        type: string
+        enum:
+          - effective_access
+          - direct_grants
+          - role_derived_access
+          - relationship_derived_access
+          - break_glass_grants
+          - resource_scoped_permissions
+    limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    event_type_filter:
+      name: event_type
+      in: query
+      schema: {type: string}
+    actor_filter:
+      name: actor
+      in: query
+      schema: {type: string}
+    subject_id_filter:
+      name: subject_id
+      in: query
+      schema: {type: string}
+    page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+    per_page:
+      name: per_page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Bad request or domain validation failure
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Conflict:
+      description: Service-layer conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details:
+              type: object
+              additionalProperties: true
+    HealthResponse:
+      type: object
+      required: [status, version]
+      properties:
+        status: {type: string}
+        version: {type: string}
+    ActorRequest:
+      type: object
+      properties:
+        actor: {type: string}
+      additionalProperties: false
+    UserCreateRequest:
+      type: object
+      required: [user_id, name, department, role, manager]
+      properties:
+        user_id: {type: string}
+        name: {type: string}
+        email: {type: [string, 'null']}
+        department: {type: string}
+        role: {type: string}
+        manager: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    UserPatchRequest:
+      type: object
+      properties:
+        name: {type: string}
+        email: {type: [string, 'null']}
+        department: {type: string}
+        manager: {type: string}
+        role: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    RoleChangeRequest:
+      type: object
+      required: [new_role]
+      properties:
+        new_role: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    LifecycleActionRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    GroupCreateRequest:
+      type: object
+      required: [group_id, name]
+      properties:
+        group_id: {type: string}
+        name: {type: string}
+        description: {type: [string, 'null']}
+        org_unit_id: {type: [string, 'null']}
+        source: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    GroupPatchRequest:
+      type: object
+      properties:
+        name: {type: string}
+        description: {type: [string, 'null']}
+        org_unit_id: {type: [string, 'null']}
+        source: {type: string}
+        actor: {type: string}
+      additionalProperties: false
+    GroupMembershipRequest:
+      type: object
+      required: [member_id, member_type]
+      properties:
+        member_id: {type: string}
+        member_type:
+          type: string
+          enum: [user, group]
+        actor: {type: string}
+      additionalProperties: false
+    PermissionGrantRequest:
+      type: object
+      required: [user_id, app_id, permission]
+      properties:
+        user_id: {type: string}
+        app_id: {type: string}
+        permission: {type: string}
+        resource_type: {type: [string, 'null']}
+        resource_id: {type: [string, 'null']}
+        reason: {type: [string, 'null']}
+        actor: {type: string}
+      additionalProperties: false
+    PermissionGrantRemoveRequest:
+      type: object
+      required: [user_id, app_id, permission]
+      properties:
+        user_id: {type: string}
+        app_id: {type: string}
+        permission: {type: string}
+        resource_type: {type: [string, 'null']}
+        resource_id: {type: [string, 'null']}
+        actor: {type: string}
+      additionalProperties: false
+    ResourcePatchRequest:
+      type: object
+      properties:
+        display_name: {type: string}
+        external_resource_id: {type: [string, 'null']}
+        org_unit_id: {type: [string, 'null']}
+        attributes:
+          type: [object, 'null']
+          additionalProperties:
+            type: string
+        actor: {type: string}
+      additionalProperties: false
+    CompareEntity:
+      type: object
+      required: [id]
+      properties:
+        type: {type: string}
+        id: {type: string}
+      additionalProperties: false
+    CompareRequest:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum:
+            - user_vs_user
+            - user_vs_role_baseline
+            - user_vs_provider_linked_state
+            - group_vs_group
+            - effective_access_vs_projection
+        left:
+          $ref: '#/components/schemas/CompareEntity'
+        right:
+          $ref: '#/components/schemas/CompareEntity'
+        provider: {type: string}
+      additionalProperties: false
+    SyncProviderRequest:
+      type: object
+      properties:
+        direction:
+          type: string
+          enum: [inbound, outbound, both]
+        actor: {type: string}
+      additionalProperties: false
+    UserSummary:
+      type: object
+      additionalProperties: true
+    GroupSummary:
+      type: object
+      additionalProperties: true
+    PermissionRecord:
+      type: object
+      additionalProperties: true
+    ResourceRecord:
+      type: object
+      additionalProperties: true
+    Pagination:
+      type: object
+      additionalProperties: true
+    UserCollection:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserSummary'
+        filters:
+          type: object
+          additionalProperties: true
+        result_count: {type: integer}
+        page_count: {type: integer}
+        total_count: {type: integer}
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    GroupCollection:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupSummary'
+        filters:
+          type: object
+          additionalProperties: true
+        result_count: {type: integer}
+        page_count: {type: integer}
+        total_count: {type: integer}
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+    PermissionCollection:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionRecord'
+        filters:
+          type: object
+          additionalProperties: true
+        view: {type: string}
+        views:
+          type: array
+          items: {type: string}
+        result_count: {type: integer}
+        page_count: {type: integer}
+        total_count: {type: integer}
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+        resource_catalog:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceRecord'
+    ResourceCollection:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResourceRecord'
+        filters:
+          type: object
+          additionalProperties: true
+    UserState:
+      type: object
+      additionalProperties: true
+    GroupState:
+      type: object
+      additionalProperties: true
+    ResourceState:
+      type: object
+      additionalProperties: true
+    CompareDiff:
+      type: object
+      additionalProperties: true
+    CompareResponse:
+      type: object
+      properties:
+        mode: {type: string}
+        left:
+          type: object
+          additionalProperties: true
+        right:
+          type: object
+          additionalProperties: true
+        field_differences:
+          $ref: '#/components/schemas/CompareDiff'
+        permission_differences:
+          $ref: '#/components/schemas/CompareDiff'
+        group_differences:
+          $ref: '#/components/schemas/CompareDiff'
+        relationship_differences:
+          $ref: '#/components/schemas/CompareDiff'
+        drift_differences:
+          $ref: '#/components/schemas/CompareDiff'
+      additionalProperties: false
+    SyncStatus:
+      type: object
+      additionalProperties: true
+    SyncSummary:
+      type: object
+      additionalProperties: true
+    SyncAllSummary:
+      type: object
+      properties:
+        providers:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncSummary'
+      additionalProperties: false
+    AuditCollection:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        filters:
+          type: object
+          additionalProperties: true
+        limit: {type: integer}
+      additionalProperties: false
+    AuditVerifyResponse:
+      type: object
+      properties:
+        audit_chain_valid: {type: boolean}
+      additionalProperties: false

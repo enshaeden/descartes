@@ -1,173 +1,221 @@
-# Interface and Route Documentation
+# JSON REST API
 
 ## Purpose and scope
 
-This repository currently exposes three interface categories:
+This repository now exposes a versioned JSON REST API beside the existing CLI and server-rendered Flask UI.
 
-- CLI commands in `src/identity_lifecycle_lab/cli.py`
-- Flask routes in `src/identity_lifecycle_lab/web.py`
-- internal service methods in `src/identity_lifecycle_lab/application/service.py`
+The API exists to provide a clean programmatic control-plane interface for the same IAM workflows already implemented in the application service:
 
-This document covers the current CLI command surface and the current HTTP route surface.
+- canonical users and lifecycle changes
+- canonical groups and memberships
+- effective and direct permission views
+- durable manual permission grants
+- canonical resource metadata
+- compare workflows
+- provider sync operations
+- audit inspection and verification
 
 Important scope notes:
 
-- Most Flask routes are server-rendered UI endpoints for browser use.
-- Most Flask routes should be treated as internal or unstable UI routes, not as a versioned public REST API.
-- `GET /healthz` is the only implemented JSON endpoint in `web.py`.
-- No JSON request-body API is implemented for user, group, permission, sync, or audit operations.
-- A formal external REST API remains future work; see the `Future improvements` section in the README.
+- The API is additive. It does not replace the HTML operator console.
+- Route handlers call `IdentityLifecycleService`; they do not bypass the service layer or talk directly to the store.
+- This API documents only `/api/v1/...`.
+- The CLI and server-rendered UI inventory remains documented in [`interface-inventory.md`](./interface-inventory.md).
+- The internal in-process service surface remains documented in [`service-api.md`](./service-api.md).
 
-The internal application-service surface is documented separately in [service-api.md](./service-api.md).
+## Base URL and versioning
 
-## Interface categories
+- Base path: `/api/v1`
+- Versioning model: path versioning
+- Content type: JSON request and response bodies
 
-### CLI commands
+Example local base URL:
 
-The CLI is the current primary scriptable interface. It is bootstrapped through `build_service(...)`, which initializes the SQLite schema before handling the command. Commands print JSON to stdout and exit non-zero on `IdentityLifecycleError`.
+```text
+http://127.0.0.1:8000/api/v1
+```
 
-Global flags available on the root parser and subcommands:
+## JSON conventions
 
-- `--db-path`: SQLite database path
-- `--config-dir`: configuration directory
+### Successful reads
 
-### HTTP routes
+- Detail reads return JSON objects directly.
+- Collection reads return an object with an `items` array plus filter and pagination metadata where applicable.
 
-The Flask app is a local operator console. Current route behavior is:
+### Mutations
 
-- `GET` routes usually render HTML templates.
-- `POST` routes expect HTML form fields, not JSON request bodies.
-- State-changing routes use POST-redirect-GET behavior.
-- State-changing routes require a form field named `_csrf_token`.
-- The current route handlers do not implement a separate request authentication or authorization layer.
-- Missing or invalid CSRF tokens return an HTML `400` error page.
-- `NotFoundError` is rendered as an HTML `404` error page.
-- Some POST handlers accept `return_to`, but only local in-app paths are accepted.
+- Mutations return the updated resource state or the service result for the affected control-plane object.
+- `POST /users` and `POST /groups` return `201 Created`.
+- Other mutations currently return `200 OK`.
 
-### Internal service API
+### Errors
 
-The in-process control-plane API is `IdentityLifecycleService`. The CLI and Flask routes call into that layer rather than implementing business logic directly. See [service-api.md](./service-api.md).
+Errors use a consistent structure:
 
-## CLI command surface
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Field 'name' is required.",
+    "details": {}
+  }
+}
+```
 
-The current command inventory in `cli.py` is:
+Typical status mapping:
 
-| Command | Purpose | Key inputs | Output shape | Related service methods |
-| --- | --- | --- | --- | --- |
-| `init-db` | Initialize or migrate the SQLite schema during service bootstrap. | `--db-path`, `--config-dir` | `{"status": "initialized", "db_path": "..."}` | `build_service(...)`, `IdentityLifecycleService.initialize()` |
-| `create-user` | Create an active canonical user and apply baseline access. | `--db-path`, `--config-dir`, `--user-id`, `--name`, `--email`, `--department`, `--role`, `--manager`, `--actor` | Full user-state payload | `create_user` |
-| `import-users` | Import a JSON array of users. | `--db-path`, `--config-dir`, `--file`, `--actor` | `{"imported_users": [...]}` | `_import_users`, `create_user` |
-| `change-role` | Change a user's role and reconcile baseline access. | `--db-path`, `--config-dir`, `--user-id`, `--new-role`, `--actor` | Full user-state payload | `change_role` |
-| `terminate-user` | Terminate a user and revoke active access. | `--db-path`, `--config-dir`, `--user-id`, `--reason`, `--actor` | Full user-state payload | `terminate_user` |
-| `reactivate-user` | Reactivate a terminated user and reconcile baseline access. | `--db-path`, `--config-dir`, `--user-id`, `--reason`, `--actor` | Full user-state payload | `reactivate_user` |
-| `grant-break-glass` | Grant time-bound emergency access. | `--db-path`, `--config-dir`, `--user-id`, `--app`, `--permission`, `--resource-type`, `--resource-id`, `--entitlement`, `--hours`, `--requested-by`, `--reason`, `--actor` | Full user-state payload | `grant_break_glass` |
-| `expire-access` | Revoke expired break-glass grants. | `--db-path`, `--config-dir`, `--actor` | `{"expired_count": ...}` | `expire_access` |
-| `show-user` | Show canonical user state and effective access. | `--db-path`, `--config-dir`, `--user-id` | Full user-state payload | `get_user_state` |
-| `list-users` | List users. | `--db-path`, `--config-dir` | `{"users": [...]}` | `list_users` |
-| `sync-provider` | Run provider sync for one provider. | `--db-path`, `--config-dir`, `--provider`, `--direction`, `--actor` | Sync summary dict | `sync_provider` |
-| `sync-all-providers` | Run sync for all configured providers. | `--db-path`, `--config-dir`, `--actor` | `{"providers": [...]}` | `sync_all_providers` |
-| `show-sync-status` | Show connector health, sync state, backlog, and drift. | `--db-path`, `--config-dir` | Sync status dict | `list_sync_status` |
-| `show-audit` | Show recent audit records. | `--db-path`, `--config-dir`, `--limit` | `{"events": [...]}` | `show_audit` |
-| `verify-audit` | Verify the audit hash chain. | `--db-path`, `--config-dir` | `{"audit_chain_valid": true|false}` | `verify_audit` |
+- `400` for malformed requests and domain validation failures
+- `404` for missing records and unknown API paths
+- `405` for unsupported methods
+- `409` for other service-layer conflicts
+- `500` for unexpected failures
+
+## Authentication and security assumptions
+
+This API is currently local and demo-oriented.
+
+- No production-grade authentication or authorization layer is implemented for `/api/v1`.
+- API routes are intentionally separated from the browser form routes.
+- Browser CSRF protection remains in place for the HTML UI, while `/api/v1` uses JSON requests and does not depend on the browser CSRF token flow.
+
+If stronger authentication is added later, it should be documented as a change to the API contract rather than inferred from the current demo behavior.
+
+## Route groups
+
+### Health
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/healthz` | Versioned API health probe. |
+
+### Users
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/users` | List users with filtering and pagination. |
+| `POST` | `/api/v1/users` | Create a canonical user. |
+| `GET` | `/api/v1/users/{user_id}` | Return full user state. |
+| `PATCH` | `/api/v1/users/{user_id}` | Partially update mutable user profile fields. |
+| `POST` | `/api/v1/users/{user_id}/role` | Change the user role through the service layer. |
+| `POST` | `/api/v1/users/{user_id}/terminate` | Terminate a user and revoke active access. |
+| `POST` | `/api/v1/users/{user_id}/reactivate` | Reactivate a terminated user. |
+
+### Groups
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/groups` | List groups with filtering and pagination. |
+| `POST` | `/api/v1/groups` | Create a canonical group. |
+| `GET` | `/api/v1/groups/{group_id}` | Return full group state. |
+| `PATCH` | `/api/v1/groups/{group_id}` | Partially update mutable group metadata. |
+| `POST` | `/api/v1/groups/{group_id}/members` | Add a direct user or nested-group member. |
+| `DELETE` | `/api/v1/groups/{group_id}/members` | Remove a manual direct member. |
+
+### Permissions and resources
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/permissions` | List effective or source-specific permission records. |
+| `POST` | `/api/v1/permissions/grants` | Add a durable manual permission grant. |
+| `DELETE` | `/api/v1/permissions/grants` | Remove a durable manual permission grant. |
+| `GET` | `/api/v1/resources` | List canonical resources used by permission workflows. |
+| `PATCH` | `/api/v1/resources/{resource_id}` | Update editable canonical resource metadata. |
 
 Notes:
 
-- CLI output is JSON, but it is not documented as a versioned external API contract.
-- `show-audit` currently exposes only `--limit` on the CLI even though the service method supports richer filters.
-- The CLI surface is narrower than the full internal service surface documented in [service-api.md](./service-api.md).
+- The permission grant routes are for durable `manual` grants, not break-glass access.
+- Resource patching is limited to editable metadata such as display name, org-unit linkage, external resource ID, and attributes.
 
-## Current Flask route inventory
+### Compare
 
-Unless noted otherwise, these routes are intended for browser-driven local operator workflows rather than machine-to-machine integrations.
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/compare` | Run a supported comparison workflow. |
 
-### Overview and dashboard routes
+Request shape:
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/` | Render the operator overview page. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
-| `GET` | `/dashboard` | Preserve the legacy dashboard URL. | None. | Redirect to `/`. | No. | Browser/UI only. | Internal legacy alias. | None directly. |
+```json
+{
+  "mode": "user_vs_user",
+  "left": {"type": "user", "id": "u1001"},
+  "right": {"type": "user", "id": "u1002"}
+}
+```
 
-### User routes
+Current supported modes:
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/users` | Render user search and create page. | Query params: `user_id`, `name`, `email`, `role`, `status`, `department`, `manager`, `linked_provider`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_users`, `list_roles` |
-| `GET` | `/users/<user_id>` | Render user detail page. | Path param: `user_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_user_state`, `list_roles`, `list_break_glass_options` |
-| `POST` | `/users` | Create a new canonical user. | Form fields: `_csrf_token`, `user_id`, `name`, `email`, `department`, `role`, `manager`, `actor`. | Redirect to `/users/<user_id>` on success; redirect to `/users` with flash error on domain error. | Yes. | Browser/UI only. | Internal UI mutation route. | `create_user` |
-| `POST` | `/users/<user_id>/edit` | Update canonical user profile fields. | Path param: `user_id`. Form fields: `_csrf_token`, `name`, `email`, `department`, `manager`, `role`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `update_user_profile` |
-| `POST` | `/users/<user_id>/role` | Preserve the legacy role-only change flow. | Path param: `user_id`. Form fields: `_csrf_token`, `new_role`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal legacy mutation route. | `change_role` |
-| `POST` | `/users/<user_id>/terminate` | Terminate a user and revoke active access. | Path param: `user_id`. Form fields: `_csrf_token`, `reason`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `terminate_user` |
-| `POST` | `/users/<user_id>/reactivate` | Reactivate a terminated user. | Path param: `user_id`. Form fields: `_csrf_token`, `reason`, `actor`. | Redirect to `/users/<user_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `reactivate_user` |
+- `user_vs_user`
+- `user_vs_role_baseline`
+- `user_vs_provider_linked_state`
+- `group_vs_group`
+- `effective_access_vs_projection`
 
-### Group and org-unit routes
+Response shape:
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/groups` | Render group search and org-unit edit page. | Query params: `edit_org_unit`, `group_id`, `name`, `provider`, `source`, `org_unit`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_org_unit_state` when `edit_org_unit` is set, `list_groups`, `list_org_units` |
-| `GET` | `/groups/<group_id>` | Render group detail page. | Path param: `group_id`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `get_group_state`, `list_org_units`, `search_users`, `list_groups` |
-| `POST` | `/groups` | Create a canonical group. | Form fields: `_csrf_token`, `group_id`, `name`, `description`, `org_unit_id`, `source`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `create_group` |
-| `POST` | `/groups/<group_id>/edit` | Update canonical group metadata. | Path param: `group_id`. Form fields: `_csrf_token`, `name`, `description`, `org_unit_id`, `source`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `update_group` |
-| `POST` | `/groups/<group_id>/members` | Add a direct member to a canonical group. | Path param: `group_id`. Form fields: `_csrf_token`, `member_id`, `member_type`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `add_group_member` |
-| `POST` | `/groups/<group_id>/members/remove` | Remove a manual direct member from a canonical group. | Path param: `group_id`. Form fields: `_csrf_token`, `member_id`, `member_type`, `actor`. | Redirect to `/groups/<group_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `remove_group_member` |
-| `POST` | `/org-units` | Create a canonical org unit. | Form fields: `_csrf_token`, `name`, `parent_org_unit_id`, `source`, `actor`. | Redirect to `/groups?edit_org_unit=<org_unit_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `create_org_unit` |
-| `POST` | `/org-units/<org_unit_id>/edit` | Update a canonical org unit. | Path param: `org_unit_id`. Form fields: `_csrf_token`, `name`, `parent_org_unit_id`, `source`, `actor`. | Redirect to `/groups?edit_org_unit=<org_unit_id>`. | Yes. | Browser/UI only. | Internal UI mutation route. | `update_org_unit` |
+- `mode`
+- `left`
+- `right`
+- `field_differences`
+- `permission_differences`
+- `group_differences`
+- `relationship_differences`
+- `drift_differences`
 
-### Permission and compare routes
+Each diff group returns `shared`, `only_left`, `only_right`, and `mismatched`.
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/permissions` | Render permission search and manual-grant page. | Query params: `view`, `principal`, `app`, `resource_type`, `resource_id`, `permission`, `source`, `page`, `per_page`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `search_permissions`, `list_users`, `list_applications`, `list_break_glass_options` |
-| `POST` | `/permissions/manual-grants` | Add a durable manual permission grant. | Form fields: `_csrf_token`, `user_id`, `app_id`, `permission`, `resource_type`, `resource_id`, `reason`, `actor`, `return_to`. | Redirect to `return_to` or `/permissions`. | Yes. | Browser/UI only. | Internal UI mutation route. | `add_manual_permission_grant` |
-| `POST` | `/permissions/manual-grants/remove` | Remove a durable manual permission grant. | Form fields: `_csrf_token`, `user_id`, `app_id`, `permission`, `resource_type`, `resource_id`, `actor`, `return_to`. | Redirect to `return_to` or `/permissions`. | Yes. | Browser/UI only. | Internal UI mutation route. | `remove_manual_permission_grant` |
-| `GET` | `/compare` | Render comparison workflows across users, groups, baselines, provider-linked state, and projection. | Query params: `mode`, `left_id`, `right_id`, `provider`. | HTML render. | No. | Browser/UI only. | Internal UI route. | `compare_entities`, `list_users`, `list_groups`, `list_roles` |
+### Sync
 
-### Break-glass and access-maintenance routes
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/sync/status` | Return connector health, sync state, backlog, and drift. |
+| `POST` | `/api/v1/sync/providers/{provider_id}` | Run sync for one provider. |
+| `POST` | `/api/v1/sync/all` | Run sync for every configured provider. |
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `POST` | `/break-glass` | Grant temporary emergency access. | Form fields: `_csrf_token`, `user_id`, `grant_selection`, `hours`, `requested_by`, `reason`, `actor`, `return_to`. `grant_selection` is a JSON-encoded string generated by the server-side helper, not a separately versioned API schema. | Redirect to `return_to` or a user/permissions page. | Yes. | Browser/UI only. | Internal UI mutation route. | `grant_break_glass` |
-| `POST` | `/expire-access` | Revoke expired break-glass grants. | Form fields: `_csrf_token`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `expire_access` |
+Notes:
 
-### Sync routes
+- Provider sync accepts `direction` values `inbound`, `outbound`, or `both`.
+- `sync/all` currently uses the existing service behavior for all configured providers.
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/sync` | Render connector health, sync status, backlog, and drift. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_sync_status` |
-| `POST` | `/sync/provider` | Run sync for one provider and direction. | Form fields: `_csrf_token`, `provider`, `direction`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_provider` |
-| `POST` | `/sync/all` | Run sync for all configured providers. | Form fields: `_csrf_token`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_all_providers` |
+### Audit
 
-### Audit routes
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/audit` | List recent audit events with filters. |
+| `GET` | `/api/v1/audit/verify` | Verify the immutable audit hash chain. |
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/audit` | Render recent audit events and audit-chain status. | Query params: `limit`, `event_type`, `actor`, `subject_id`. `limit` is clamped to `1..200` in the route handler. | HTML render. | No. | Browser/UI only. | Internal UI route. | `show_audit`, `verify_audit` |
+## Relationship to the CLI and HTML UI
 
-### Health route
+- The CLI remains available for local scripted flows and demos.
+- The Flask UI remains the browser-oriented operator console.
+- `/api/v1` is the formal programmatic HTTP surface for the implemented JSON API.
+- All three interfaces rely on the same `IdentityLifecycleService`.
 
-| Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/healthz` | Return a minimal health response. | None. | JSON: `{"status": "ok"}` with HTTP `200`. | No. | Health probe / local status check. | Minimal implemented endpoint, but still not versioned as a public API. | None. |
+## What is exposed programmatically vs. still UI-only
 
-## CSRF, redirects, and error behavior
+Exposed under `/api/v1`:
 
-- All state-changing routes rely on the session-backed `_csrf_token` helper in `web.py`.
-- The CSRF check applies to `POST`, `PUT`, `PATCH`, and `DELETE`, even though only `POST` routes are currently registered.
-- Successful POST handlers redirect rather than returning rendered mutation responses.
-- Recoverable domain errors in POST handlers are surfaced via flash messages and redirects.
-- Invalid CSRF or other explicit `400` errors render `error.html`, not JSON.
-- `NotFoundError` also renders `error.html`, with HTTP `404`.
+- user search, read, patch, role change, termination, and reactivation
+- group search, read, patch, and membership edits
+- permission search and durable manual grant management
+- canonical resource listing and limited metadata edits
+- compare workflows
+- sync status and sync triggers
+- audit reads and audit verification
 
-## Stability expectations
+Still UI-only in this repository:
 
-- Treat the CLI as the current supported scriptable interface for local and demo workflows.
-- Treat almost all Flask routes as UI implementation detail rather than integration contract.
-- Do not assume stable HTML structure, query parameter names, flash-message text, or form field names across releases.
-- Do not build machine-to-machine integrations against the HTML routes unless you are also willing to track UI changes closely.
+- server-rendered dashboard pages
+- break-glass grant creation
+- break-glass expiry processing
+- org-unit create and edit flows
 
-## Future API direction
+## Limitations
 
-The README currently lists the following as future work:
+- No production authentication or authorization is implemented for the API.
+- No cursor-based pagination is implemented; current list routes use page/per-page metadata from the existing service layer.
+- No dedicated single-resource read route exists for canonical resources today; the current resource API exposes listing plus metadata patching.
+- The API remains intentionally close to the current control-plane implementation rather than inventing broader unsupported workflows.
 
-- expose a small REST API on top of the service layer
+## Machine-readable specification
 
-That REST API does not exist today. If it is implemented later, it should be documented separately from the current UI route inventory and should not be inferred from the HTML form routes described above.
+The implemented `/api/v1` surface is defined in [`openapi.yaml`](./openapi.yaml).

@@ -57,6 +57,8 @@ identity-lifecycle-lab/
 │   └── sample_users.json
 ├── docs/
 │   ├── api.md
+│   ├── interface-inventory.md
+│   ├── openapi.yaml
 │   └── service-api.md
 ├── scripts/
 │   └── run_demo.sh
@@ -103,16 +105,16 @@ python -m identity_lifecycle_lab.web --db-path state/identity-lifecycle-lab.db -
 
 The current interface surface is documented explicitly in:
 
-- [`docs/api.md`](docs/api.md): CLI command inventory, Flask route inventory, route semantics, and stability notes
-- [`docs/service-api.md`](docs/service-api.md): the internal `IdentityLifecycleService` method surface used by the CLI and Web UI
+- [`docs/api.md`](docs/api.md): human-readable guide to the versioned JSON REST API under `/api/v1`
+- [`docs/openapi.yaml`](docs/openapi.yaml): machine-readable OpenAPI description of the implemented `/api/v1` routes
+- [`docs/interface-inventory.md`](docs/interface-inventory.md): CLI command inventory and server-rendered Flask UI route inventory
+- [`docs/service-api.md`](docs/service-api.md): the internal `IdentityLifecycleService` method surface used by the CLI, Web UI, and JSON API
 
 Current interface boundaries:
 
-- the CLI is the primary scriptable interface
-- the Flask app exposes server-rendered UI routes plus a minimal `/healthz` endpoint
-- the application service is the internal control-plane API inside the process
-
-A formal external REST API is not the primary interface today. The README still treats that as future work rather than a current supported contract.
+- the CLI remains available for local scripted workflows
+- the Flask app exposes both the server-rendered operator UI and the versioned `/api/v1` JSON API
+- the application service remains the internal control-plane API inside the process
 
 ## CLI demo flows
 
@@ -454,11 +456,11 @@ Coverage includes:
 - SQLite schema migration for legacy grants
 - audit immutability and chain verification
 - web UI route and scoped break-glass form behavior for GitHub repositories, Jira projects, and Okta applications
+- versioned JSON API coverage for users, groups, permissions, compare, sync, audit, and structured error handling
 
 ## Future improvements
 
 - add a scheduler or queue worker for automatic expiry processing
 - add approval workflows and ticket references for privileged access
 - add CSV or HRIS import adapters
-- expose a small REST API on top of the service layer
 - add migration tooling and versioned schema upgrades

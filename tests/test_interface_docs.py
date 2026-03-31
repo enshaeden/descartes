@@ -7,6 +7,8 @@ import ast
 import re
 from pathlib import Path
 
+import yaml
+
 from identity_lifecycle_lab.cli import build_parser
 from identity_lifecycle_lab.web import create_app
 
@@ -38,8 +40,12 @@ def _sorted_mapping_repr(mapping: dict[str, set[str]]) -> dict[str, list[str]]:
     return {key: sorted(value) for key, value in sorted(mapping.items())}
 
 
-def _docs_paths(project_root: Path) -> tuple[Path, Path]:
-    return project_root / "docs" / "api.md", project_root / "docs" / "service-api.md"
+def _docs_paths(project_root: Path) -> tuple[Path, Path, Path]:
+    return (
+        project_root / "docs" / "interface-inventory.md",
+        project_root / "docs" / "service-api.md",
+        project_root / "docs" / "openapi.yaml",
+    )
 
 
 def _documented_routes(api_doc: str) -> set[tuple[str, str]]:
@@ -127,6 +133,22 @@ def _http_routes(*, config_dir: Path, database_path: Path) -> set[tuple[str, str
     return routes
 
 
+def _ui_http_routes(*, config_dir: Path, database_path: Path) -> set[tuple[str, str]]:
+    return {
+        route
+        for route in _http_routes(config_dir=config_dir, database_path=database_path)
+        if not route[1].startswith("/api/v1")
+    }
+
+
+def _api_http_routes(*, config_dir: Path, database_path: Path) -> set[tuple[str, str]]:
+    return {
+        (method, _openapi_style_path(path))
+        for method, path in _http_routes(config_dir=config_dir, database_path=database_path)
+        if path.startswith("/api/v1")
+    }
+
+
 def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, set[str]]]:
     source = _read(project_root / "src" / "identity_lifecycle_lab" / "web.py")
     module = ast.parse(source)
@@ -182,6 +204,23 @@ def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, se
     return routes
 
 
+def _documented_openapi_routes(openapi_doc: str) -> set[tuple[str, str]]:
+    payload = yaml.safe_load(openapi_doc)
+    paths = payload.get("paths", {}) if isinstance(payload, dict) else {}
+    documented = set()
+    for path, operations in paths.items():
+        if not isinstance(operations, dict):
+            continue
+        for method in operations:
+            if method.upper() in HTTP_METHODS:
+                documented.add((method.upper(), path))
+    return documented
+
+
+def _openapi_style_path(path: str) -> str:
+    return PATH_PLACEHOLDER_PATTERN.sub(r"{\1}", path)
+
+
 def _public_service_methods(project_root: Path) -> set[str]:
     source = _read(project_root / "src" / "identity_lifecycle_lab" / "application" / "service.py")
     module = ast.parse(source)
@@ -196,23 +235,23 @@ def _public_service_methods(project_root: Path) -> set[str]:
 
 
 def test_api_doc_tracks_cli_command_inventory(project_root: Path) -> None:
-    api_doc_path, _ = _docs_paths(project_root)
-    documented = _documented_commands(_read(api_doc_path))
+    interface_doc_path, _, _ = _docs_paths(project_root)
+    documented = _documented_commands(_read(interface_doc_path))
     actual = _cli_commands()
 
     assert documented == actual, (
-        "docs/api.md command inventory is out of sync with src/identity_lifecycle_lab/cli.py. "
+        "docs/interface-inventory.md command inventory is out of sync with src/identity_lifecycle_lab/cli.py. "
         f"Documented={sorted(documented)} actual={sorted(actual)}"
     )
 
 
 def test_api_doc_tracks_cli_command_flags(project_root: Path) -> None:
-    api_doc_path, _ = _docs_paths(project_root)
-    documented = _documented_command_flags(_read(api_doc_path))
+    interface_doc_path, _, _ = _docs_paths(project_root)
+    documented = _documented_command_flags(_read(interface_doc_path))
     actual = _cli_command_flags()
 
     assert documented == actual, (
-        "docs/api.md CLI flag documentation is out of sync with src/identity_lifecycle_lab/cli.py. "
+        "docs/interface-inventory.md CLI flag documentation is out of sync with src/identity_lifecycle_lab/cli.py. "
         f"Documented={_sorted_mapping_repr(documented)} "
         f"actual={_sorted_mapping_repr(actual)}"
     )
@@ -223,23 +262,23 @@ def test_api_doc_tracks_http_route_inventory(
     config_dir: Path,
     database_path: Path,
 ) -> None:
-    api_doc_path, _ = _docs_paths(project_root)
-    documented = _documented_routes(_read(api_doc_path))
-    actual = _http_routes(config_dir=config_dir, database_path=database_path)
+    interface_doc_path, _, _ = _docs_paths(project_root)
+    documented = _documented_routes(_read(interface_doc_path))
+    actual = _ui_http_routes(config_dir=config_dir, database_path=database_path)
 
     assert documented == actual, (
-        "docs/api.md route inventory is out of sync with src/identity_lifecycle_lab/web.py. "
+        "docs/interface-inventory.md route inventory is out of sync with src/identity_lifecycle_lab/web.py. "
         f"Documented={sorted(documented)} actual={sorted(actual)}"
     )
 
 
 def test_api_doc_tracks_http_route_inputs(project_root: Path) -> None:
-    api_doc_path, _ = _docs_paths(project_root)
-    documented = _documented_route_inputs(_read(api_doc_path))
+    interface_doc_path, _, _ = _docs_paths(project_root)
+    documented = _documented_route_inputs(_read(interface_doc_path))
     actual = _http_route_inputs(project_root)
 
     assert set(documented) == set(actual), (
-        "docs/api.md route input documentation is out of sync with src/identity_lifecycle_lab/web.py. "
+        "docs/interface-inventory.md route input documentation is out of sync with src/identity_lifecycle_lab/web.py. "
         f"Documented routes={sorted(documented)} actual routes={sorted(actual)}"
     )
 
@@ -251,25 +290,40 @@ def test_api_doc_tracks_http_route_inputs(project_root: Path) -> None:
             expected_form.add("_csrf_token")
 
         assert documented_inputs["path"] == actual_inputs["path"], (
-            f"docs/api.md path params are out of sync for route {route}. "
+            f"docs/interface-inventory.md path params are out of sync for route {route}. "
             f"Documented={sorted(documented_inputs['path'])} actual={sorted(actual_inputs['path'])}"
         )
         assert documented_inputs["query"] == actual_inputs["query"], (
-            f"docs/api.md query params are out of sync for route {route}. "
+            f"docs/interface-inventory.md query params are out of sync for route {route}. "
             f"Documented={sorted(documented_inputs['query'])} actual={sorted(actual_inputs['query'])}"
         )
         assert documented_inputs["form"] == expected_form, (
-            f"docs/api.md form fields are out of sync for route {route}. "
+            f"docs/interface-inventory.md form fields are out of sync for route {route}. "
             f"Documented={sorted(documented_inputs['form'])} actual={sorted(expected_form)}"
         )
         assert documented_inputs["csrf"] == expected_csrf, (
-            f"docs/api.md CSRF flag is out of sync for route {route}. "
+            f"docs/interface-inventory.md CSRF flag is out of sync for route {route}. "
             f"Documented={documented_inputs['csrf']} actual={expected_csrf}"
         )
 
 
+def test_openapi_doc_tracks_api_route_inventory(
+    project_root: Path,
+    config_dir: Path,
+    database_path: Path,
+) -> None:
+    _, _, openapi_doc_path = _docs_paths(project_root)
+    documented = _documented_openapi_routes(_read(openapi_doc_path))
+    actual = _api_http_routes(config_dir=config_dir, database_path=database_path)
+
+    assert documented == actual, (
+        "docs/openapi.yaml route inventory is out of sync with the registered /api/v1 routes. "
+        f"Documented={sorted(documented)} actual={sorted(actual)}"
+    )
+
+
 def test_service_api_doc_tracks_public_service_methods(project_root: Path) -> None:
-    _, service_doc_path = _docs_paths(project_root)
+    _, service_doc_path, _ = _docs_paths(project_root)
     documented = _documented_service_methods(_read(service_doc_path))
     actual = _public_service_methods(project_root)
 
