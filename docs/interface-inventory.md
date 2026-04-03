@@ -1,50 +1,61 @@
-# CLI and Server-Rendered UI Inventory
+# Descartes CLI and Server-Rendered UI Inventory
 
-## Purpose and scope
+## What this is
 
-This repository exposes three interface categories:
+This document records the current CLI command surface and the current server-rendered Flask UI route surface. It excludes `/api/v1`, which is documented separately in [`api.md`](./api.md) and [`openapi.yaml`](./openapi.yaml).
 
-- CLI commands in `src/identity_lifecycle_lab/cli.py`
-- server-rendered Flask UI routes in `src/identity_lifecycle_lab/web.py`
-- the versioned JSON REST API documented separately in [`api.md`](./api.md) and [`openapi.yaml`](./openapi.yaml)
+## Problem space
 
-This document covers the current CLI command surface and the current server-rendered Flask UI route surface.
+This repository exposes more than one operator interface. Reviewers need an exact inventory of what is scriptable, what is browser-only, and which inputs each route or command accepts. Without that separation it becomes easy to treat internal UI routes as stable integration points or to miss behavior that is only available through the local operator console.
 
-Important scope notes:
+## Design approach
 
-- Most Flask routes in `web.py` are browser-oriented HTML routes, not versioned external API contracts.
-- `/api/v1/...` routes are intentionally excluded here; they are documented separately as the formal JSON API.
-- `GET /healthz` remains a minimal unversioned health route outside the versioned API.
-- The internal application-service surface is documented separately in [service-api.md](./service-api.md).
+The inventory follows the implementation rather than presenting an aspirational interface model.
 
-## Interface categories
+- CLI commands are documented from `src/identity_lifecycle_lab/cli.py`.
+- HTML routes are documented from `src/identity_lifecycle_lab/web.py`.
+- `/api/v1` is intentionally excluded from the route inventory here.
+- The CLI, UI, and JSON API all call the same `IdentityLifecycleService`.
 
-### CLI commands
+Interface categories:
 
-The CLI is bootstrapped through `build_service(...)`, which initializes the SQLite schema before handling the command. Commands print JSON to stdout and exit non-zero on `IdentityLifecycleError`.
+- CLI: local scripted workflows, JSON output, non-zero exit on `IdentityLifecycleError`.
+- HTML UI: browser-oriented operator flows with form posts and redirect behavior.
+- Internal service API: in-process control-plane surface documented in [`service-api.md`](./service-api.md).
 
-Global flags available on the root parser and subcommands:
+## Key capabilities
 
-- `--db-path`: SQLite database path
-- `--config-dir`: configuration directory containing `apps.yaml`, `roles.yaml`, `policies.yaml`, and optional `iam.yaml`
+- Local lifecycle and sync workflows through the CLI.
+- Search-first operator pages for users, groups, permissions, compare, sync, and audit.
+- Explicit UI mutation routes for lifecycle, manual grants, break-glass, and membership edits.
+- Minimal unversioned health probing through `/healthz`.
 
-### HTTP routes
+## Architecture
 
-The Flask app includes both the operator UI and the versioned JSON API. This document covers only the operator UI routes and the legacy unversioned health probe:
+The interface split is deliberate.
 
-- `GET` UI routes usually render HTML templates.
-- `POST` UI routes expect HTML form fields, not JSON request bodies.
-- State-changing UI routes use POST-redirect-GET behavior.
-- State-changing UI routes require a form field named `_csrf_token`.
-- JSON API routes under `/api/v1` are documented separately and do not rely on the browser CSRF flow.
+```text
+CLI parser / HTML route
+  -> build_service(...)
+    -> IdentityLifecycleService
+      -> store, policy, reconciliation, audit
+```
 
-### Internal service API
+Boundary notes:
 
-The in-process control-plane API is `IdentityLifecycleService`. The CLI, UI, and `/api/v1` routes call into that layer rather than implementing business logic directly. See [service-api.md](./service-api.md).
+- Treat the CLI as a supported local automation surface.
+- Treat the HTML routes as implementation detail for the local operator console.
+- Use `/api/v1` for programmatic HTTP integrations instead of scraping or automating HTML form routes.
 
-## CLI command surface
+## Usage
 
-The current command inventory in `cli.py` is:
+CLI runtime notes:
+
+- Service bootstrap initializes the SQLite schema before command handling.
+- Root and subcommands accept `--db-path` and `--config-dir`.
+- Commands print JSON to stdout.
+
+### CLI command surface
 
 | Command | Purpose | Key inputs | Output shape | Related service methods |
 | --- | --- | --- | --- | --- |
@@ -64,7 +75,15 @@ The current command inventory in `cli.py` is:
 | `show-audit` | Show recent audit records. | `--db-path`, `--config-dir`, `--limit` | `{"events": [...]}` | `show_audit` |
 | `verify-audit` | Verify the audit hash chain. | `--db-path`, `--config-dir` | `{"audit_chain_valid": true|false}` | `verify_audit` |
 
-## Current Flask UI route inventory
+HTTP route notes:
+
+- `GET` routes render HTML unless stated otherwise.
+- `POST` routes expect HTML form fields rather than JSON.
+- State-changing routes use POST-redirect-GET behavior.
+- State-changing routes require `_csrf_token`.
+- `/api/v1` routes are documented separately and do not use the browser CSRF flow.
+
+### Current Flask UI route inventory
 
 Unless noted otherwise, these routes are intended for browser-driven local operator workflows rather than machine-to-machine integrations.
 
@@ -136,18 +155,21 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `GET` | `/healthz` | Return a minimal health response. | None. | JSON: `{"status": "ok"}` with HTTP `200`. | No. | Health probe / local status check. | Minimal unversioned health route. | None. |
 
-## CSRF, redirects, and error behavior
+CSRF, redirects, and errors:
 
-- All state-changing UI routes rely on the session-backed `_csrf_token` helper in `web.py`.
-- The CSRF check applies to `POST`, `PUT`, `PATCH`, and `DELETE`, even though the UI currently registers only `POST` mutation routes.
-- Successful UI POST handlers redirect rather than returning rendered mutation responses.
-- Recoverable domain errors in UI POST handlers are surfaced via flash messages and redirects.
-- Invalid CSRF or other explicit `400` errors render `error.html`, not JSON.
-- `/api/v1` routes use JSON request and response bodies and are documented separately.
+- State-changing UI routes rely on the session-backed `_csrf_token` helper in `web.py`.
+- Successful UI POST handlers redirect rather than rendering mutation responses.
+- Recoverable domain errors surface through flash messages and redirects.
+- Invalid CSRF and other explicit `400` responses render `error.html`, not JSON.
 
-## Stability expectations
+## Tradeoffs and limitations
 
-- Treat the CLI as a supported local scriptable interface.
-- Treat the server-rendered UI routes as operator-console implementation detail rather than long-term integration contract.
-- Do not build machine-to-machine integrations against the HTML routes unless you are also willing to track UI changes closely.
-- Use the documented `/api/v1` surface instead of HTML routes for programmatic access.
+- The CLI is the only supported scripted interface in this document. The HTML routes are not intended as long-term machine integration points.
+- The HTML UI uses form posts and redirects because it is a local operator console, not a general API surface.
+- Route stability is intentionally lower for HTML pages than for `/api/v1`.
+- Inventory accuracy matters more than presentation here, so the route tables remain implementation-oriented.
+
+## Future work
+
+- Keep this file synchronized with parser and route registration changes.
+- Move any browser route that needs a stable machine contract into `/api/v1` instead of expanding the HTML surface.

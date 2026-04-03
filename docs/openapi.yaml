@@ -1,10 +1,10 @@
 openapi: 3.1.0
 info:
-  title: identity-lifecycle-lab JSON REST API
+  title: Descartes JSON REST API
   version: v1
   description: >
-    Versioned JSON API for the IAM control-plane functionality implemented in
-    identity-lifecycle-lab. This specification covers only the /api/v1 routes.
+    Versioned JSON API for the control-plane functionality implemented in
+    Descartes. This specification covers only the /api/v1 routes.
 servers:
   - url: /
 tags:

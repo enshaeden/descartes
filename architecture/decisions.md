@@ -1,287 +1,245 @@
 # Design Decisions
 
-## Scope
+## What this is
 
-This project simulates identity lifecycle orchestration in a local, vendor-neutral setting. The focus is reliability, traceability, modularity, and clear operational behavior.
+This document records the architectural decisions behind Descartes. It explains why the system is organized as a local control-plane model, which constraints were chosen deliberately, and where the current implementation stops.
 
-## Decision 1: Use clean architecture boundaries
+## Problem space
 
-### Decision
+Identity lifecycle tooling is easy to oversimplify. The difficult part is maintaining a canonical model while role baselines, manual exceptions, temporary elevation, provider state, and audit evidence all change over time. A system that looks broad but does not control boundaries tightly becomes hard to reason about, hard to reconcile, and hard to trust during failure analysis.
+
+## Design approach
+
+The design favors explicit boundaries and deterministic behavior over breadth.
+
+- Keep lifecycle and authorization logic behind a single application service.
+- Keep policy in configuration rather than hardcoded rule branches.
+- Keep provider-specific representations out of the core authorization model.
+- Keep reconciliation observable through audit records, drift records, and queued provider actions.
+- Keep the runtime local and inspectable so behavior can be reviewed without external dependencies.
+
+## Key capabilities
+
+- Canonical lifecycle management backed by SQLite.
+- Provider-agnostic scoped permissions with role, manual, relationship, and break-glass sources.
+- Inbound and outbound provider reconciliation with drift tracking.
+- Append-only audit evidence with tamper-evident verification.
+- Shared control-plane behavior across CLI, web UI, and JSON API.
+
+## Architecture
+
+### Decision 1: Keep domain, application, and infrastructure boundaries explicit
 
 Separate the code into domain, application, and infrastructure layers.
 
-### Why
+Why:
 
-- keeps RBAC and lifecycle rules independent from CLI and storage choices
-- makes the logic easier to test in isolation
-- keeps the storage implementation isolated from the CLI and web layers
+- Lifecycle and authorization rules remain independent from CLI, web, and storage choices.
+- Reconciliation logic can be tested without interface concerns.
+- Storage and provider implementations stay replaceable at the edge.
 
-### Tradeoffs
+Tradeoffs:
 
-- adds more files and indirection than a single-script demo
-- slightly increases upfront implementation cost
+- The codebase has more files and more indirection than a single-process implementation.
+- Contributors need to follow the boundary model instead of editing interface code directly.
 
-## Decision 1b: Add a thin Flask web layer
+### Decision 2: Add a thin Flask web layer on top of the same service used by the CLI
 
-### Decision
+Provide a server-rendered Flask UI that delegates to the same `IdentityLifecycleService` used by the CLI and `/api/v1`.
 
-Provide a server-rendered Flask UI that sits on top of the same application service used by the CLI.
+Why:
 
-### Why
+- The browser workflow does not duplicate lifecycle or reconciliation logic.
+- Route tests can verify local operator flows without creating a second control plane.
 
-- gives the repo a browser workflow without duplicating business logic
-- keeps lifecycle rules centralized in the service layer
-- allows route-level regression tests with stable HTML form flows
+Tradeoffs:
 
-### Tradeoffs
+- Flask is an extra dependency.
+- The bundled server is suitable for local operation, not for internet-facing deployment.
 
-- introduces an extra dependency
-- the bundled Flask server is not intended to be the final production serving model
+### Decision 3: Use SQLite as the canonical local state store
 
-## Decision 2: Store operational state in SQLite
+Store users, grants, audit events, sync state, drift state, and related control-plane records in SQLite.
 
-### Decision
+Why:
 
-Use a local SQLite database for user state, active access grants, and audit events.
+- The state is durable, inspectable, and transactional.
+- SQLite keeps the implementation local and dependency-light.
+- Per-thread connection handling keeps the Flask layer compatible with threaded requests.
 
-### Why
+Tradeoffs:
 
-- durable and easy to inspect locally
-- stable standard library dependency
-- transactional behavior helps keep lifecycle operations consistent
-- per-thread connections allow the web UI to serve requests safely without violating SQLite thread affinity
+- SQLite is a single-node store and not suitable for distributed writes.
+- Schema evolution requires migration handling as the model grows.
+- Request lifecycle management must close connections explicitly.
 
-### Tradeoffs
+Rollback strategy:
 
-- not designed for distributed writes
-- schema changes would need migration handling if the project grows
-- the web layer must manage connection lifecycle carefully to avoid leaking idle connections
+- Stop the workflow that is mutating state.
+- Restore the SQLite file from backup if a destructive schema or data change fails.
+- Re-run `verify-audit` after recovery to confirm audit-chain integrity.
 
-### Rollback strategy
+### Decision 4: Keep policy externalized in YAML
 
-- stop the CLI workflow that is applying changes
-- restore the SQLite file from backup if a destructive test or schema change goes wrong
-- re-run `verify-audit` after recovery to confirm the audit chain is intact
+Define applications, permission models, roles, break-glass policy, field authority, projection rules, and provider seeds in `config/`.
 
-## Decision 3: Keep RBAC externalized in YAML
+Why:
 
-### Decision
+- Policy changes remain reviewable and do not require code edits.
+- The system avoids hardcoded provider or role logic.
 
-Define applications, permission models, roles, and break-glass policy in YAML files under `config/`.
+Tradeoffs:
 
-### Why
+- Incorrect configuration can still produce incorrect access behavior.
+- Configuration validation is intentionally narrower than a full policy compiler.
 
-- avoids hardcoded permission logic
-- allows safe, reviewable policy edits without changing business logic
-- mirrors common infrastructure-as-code and policy-as-code patterns
+### Decision 5: Model access as scoped permissions instead of provider-specific entitlements
 
-### Tradeoffs
+Model access as `app + optional resource_type + optional resource_id + permission`.
 
-- bad configuration can still cause incorrect access behavior
-- config schema validation is intentionally lightweight in this version
+Why:
 
-## Decision 3b: Use a generic scoped permission model with app-specific schemas
+- The control plane can represent flat and scoped permission models with one internal shape.
+- Provider-specific validation stays in the catalog layer rather than in the core domain.
+- Mixed application models such as flat Jira permissions plus project-scoped Jira permissions remain possible.
 
-### Decision
+Tradeoffs:
 
-Model access internally as `app + optional resource_type + optional resource_id + permission`, and let each application declare whether it uses legacy flat entitlements, scoped permissions, or both.
+- Catalog and persistence logic become more complex than a flat entitlement list.
+- Reconciliation uses exact matches on the scoped key. `manage` does not imply `write` or `read`.
 
-GitHub repository access is the first scoped implementation:
+### Decision 6: Keep canonical lifecycle state separate from provider-observed state
 
-- `app: github`
-- `resource_type: repository`
-- `resource_id: owner/repository`
-- `permission: read | write | manage`
+Use the `users` table as the lifecycle backbone and layer provider links, field-source metadata, groups, org units, resources, relationships, sync state, drift state, and projection bindings around it.
 
-Jira project access is now the second scoped implementation and demonstrates that one application can expose both global flat permissions and scoped permissions:
+Why:
 
-- `app: jira`
-- `resource_type: project`
-- `resource_id: PROJECTKEY`
-- `permission: browse | edit | administer`
+- The control plane remains vendor-neutral.
+- Reconciliation has a durable source of truth even when provider state is incomplete or conflicting.
+- Provider snapshots do not become the system of record by accident.
 
-Okta application access is now the third scoped implementation and exercises a non-repository, non-project resource shape:
+Tradeoffs:
 
-- `app: okta`
-- `resource_type: application`
-- `resource_id: app-key`
-- `permission: assign | manage | administer`
+- Canonical state and provider state must be merged intentionally.
+- The persistence model is larger than a narrow lifecycle-only implementation.
 
-### Why
+### Decision 7: Use per-field authority instead of a single authoritative provider
 
-- keeps service-specific validation in the catalog layer instead of the core domain model
-- allows a controlled migration path from flat access to resource-aware access
-- proves the model can support mixed permission shapes within a single service definition
-- proves the model can support different scoped resource kinds across services without further domain changes
+Field precedence and writeback targets are configured per field in `config/iam.yaml`.
 
-### Tradeoffs
+Why:
 
-- the catalog schema is more complex than a flat list of permissions
-- SQLite uniqueness and migration logic are more involved because scope is now part of the access key
-- this implementation intentionally uses exact-match reconciliation instead of permission hierarchy expansion, so `manage` does not automatically materialize `write` and `read`
+- Real identity environments split profile ownership across systems.
+- Lifecycle status remains under explicit control-plane control.
 
-## Decision 3c: Keep a canonical identity model separate from provider state
+Tradeoffs:
 
-### Decision
+- Merge behavior is more complex than a single source-of-truth flag.
+- Audit volume increases because merge outcomes and provider actions are recorded.
 
-Keep the current `users` table as the canonical lifecycle backbone and extend the system with provider links, field-source metadata, groups, org units, resources, relationship tuples, sync state, drift state, and projection bindings.
+### Decision 8: Project canonical policy into provider constructs instead of adopting provider-native semantics
 
-### Why
+Translate internal authorization state into provider group membership through a projection layer.
 
-- preserves continuity with the existing lifecycle and scoped-permission implementation
-- avoids coupling the core model to Okta or Entra schemas
-- gives the service a durable source of truth for reconciliation and audit
-- keeps canonical state decoupled from current Okta and Entra provider schemas
+Why:
 
-### Tradeoffs
+- Provider-specific groups and roles do not leak into the core authorization model.
+- Projection stays testable with mocked connectors.
+- The same control-plane model can drive more than one provider.
 
-- canonical state and provider-observed state must now be merged intentionally
-- the persistence layer is materially larger than the original lifecycle demo
+Tradeoffs:
 
-## Decision 3d: Use per-field authority instead of a single authoritative provider
+- Current projection is narrower than a full provider administration model.
+- Drift detection must compare desired projection against observed provider state.
 
-### Decision
+### Decision 9: Use a durable outbound provider action outbox
 
-Field authority is configured per field with precedence and writeback rules in `config/iam.yaml`.
+Queue outbound provider operations in SQLite before delivery and track retry state explicitly.
 
-### Why
+Why:
 
-- real identity environments often split responsibility across systems
-- prevents a false assumption that one provider owns every profile field
-- keeps lifecycle status under explicit control-plane orchestration
+- Failed provider work remains visible and retryable.
+- Idempotent retries do not rely on in-memory state.
+- Operators can inspect why a provider change is pending or failed.
 
-### Tradeoffs
+Tradeoffs:
 
-- merge behavior is more complex than a single source-of-truth flag
-- audit volume increases because merge decisions and provider actions are now recorded
+- The service owns another persistence concern.
+- Queue processing still runs inline during sync.
 
-## Decision 3e: Project canonical policy downstream into provider constructs
+### Decision 10: Keep audit evidence append-only and tamper-evident
 
-### Decision
+Store audit records in `audit_events`, protect them with SQLite triggers, and link them with a hash chain.
 
-Keep internal authorization provider-agnostic and translate it into provider group membership through a projection layer.
+Why:
 
-### Why
+- Lifecycle and access changes remain traceable.
+- Local evidence review does not depend on an external logging system.
 
-- avoids leaking Okta and Entra primitives into the core authorization model
-- keeps the scoped permission model and ReBAC rules reusable
-- makes provider reconciliation testable with mocked clients
+Tradeoffs:
 
-### Tradeoffs
+- Verification cost is linear in event count.
+- This is not a substitute for external WORM storage in regulated environments.
 
-- current projection is intentionally narrower than a full provider admin-role model
-- drift detection must compare desired provider projection against observed provider membership
+### Decision 11: Track grant source explicitly
 
-## Decision 3f: Use a durable outbound provider action outbox
+Store permission grants with a source such as `role`, `manual`, `relationship`, or `break_glass`.
 
-### Decision
+Why:
 
-Queue outbound provider operations in SQLite before delivery and track retry state explicitly instead of calling connectors only in-memory from reconciliation logic.
+- Reconciliation can distinguish baseline access from operator exceptions and emergency elevation.
+- Multiple justifications for the same effective access can coexist without losing intent.
 
-### Why
+Tradeoffs:
 
-- preserves auditability when provider calls fail
-- allows idempotent re-runs without recomputing whether an operation was already attempted
-- keeps failure handling explicit and inspectable from the admin surface
+- Effective access views must deduplicate grants for presentation.
+- Grant reconciliation is more complex than a flat effective-access cache.
 
-### Tradeoffs
+### Decision 12: Add relationship-derived access without creating a second authorization result model
 
-- adds another persistence concern to the service
-- current implementation processes the queue inline during sync runs rather than with a separate worker
+Emit relationship-derived permissions into the same scoped grant shape through the internal `control_plane` application.
 
-## Decision 4: Use append-only audit events with hash chaining
+Why:
 
-### Decision
+- Effective access remains a single concept across role, manual, relationship, and break-glass sources.
+- Relationship policies can stay provider-agnostic.
 
-Audit evidence is stored in an `audit_events` table protected by SQLite triggers and linked with a hash chain.
+Tradeoffs:
 
-### Why
+- Relationship evaluation requires additional graph state and traversal.
+- The current policy model is pragmatic, not a general authorization language.
 
-- every lifecycle and access change becomes traceable
-- update/delete protection demonstrates immutability controls
-- hash-chain verification adds tamper evidence without introducing heavyweight tooling
+Observability:
 
-### Tradeoffs
+- Structured logs include user, role, app, resource scope, permission, and actor context.
+- Audit records capture the inputs required for traceability without storing secret material.
+- Errors surface to the CLI and UI instead of failing silently.
 
-- verification becomes linearly slower as the log grows
-- this is not a replacement for external WORM storage in a regulated environment
+Security review:
 
-## Decision 5: Model break-glass as source-aware access
+- Inputs are normalized and validated against configuration where applicable.
+- SQLite writes use parameterized queries and YAML is loaded with `yaml.safe_load`.
+- The runtime remains local and unauthenticated by design, so any broader deployment would require authentication, authorization, TLS, retention review, and privacy review for operator-entered context.
 
-### Decision
+## Usage
 
-Store permission grants with a `source` attribute such as `role` or `break_glass`.
+Read this file first when reviewing system shape or evaluating whether a behavior is deliberate. Then use:
 
-### Why
+1. [docs/service-api.md](/Users/justinsadow/src/descartes/docs/service-api.md) for the lifecycle and reconciliation surface.
+2. [docs/interface-inventory.md](/Users/justinsadow/src/descartes/docs/interface-inventory.md) for the operator-facing interfaces.
+3. [docs/api.md](/Users/justinsadow/src/descartes/docs/api.md) for the versioned JSON contract.
 
-- makes reconciliation explicit
-- allows a role-based grant and a temporary emergency grant to coexist without losing intent
-- avoids accidental removal of access that is still justified by another source
+## Tradeoffs and limitations
 
-### Tradeoffs
+- Okta and Entra connectors are fake local adapters. Live provider integration is intentionally out of scope here.
+- Sync is polling-driven. Webhook ingestion is not implemented.
+- Automatic expiry cleanup does not run in the background.
+- There is no standalone migration framework beyond the current schema initialization path.
+- Projection currently targets group membership only.
+- The local runtime avoids external credentials and services, which keeps behavior deterministic but narrows deployment realism.
 
-- effective access must be deduplicated when presented to users
-- reconciliation logic is slightly more complex than a flat permission list
+## Future work
 
-## Decision 6: Extend authorization with ReBAC on top of scoped permissions
-
-### Decision
-
-Relationship-derived permissions are evaluated into the same scoped grant shape through an internal `control_plane` application instead of inventing a parallel authorization result model.
-
-### Why
-
-- keeps the existing grant model central to the system
-- allows effective access to combine direct grants, role grants, and relationship-derived grants without special-case callers
-- supports organization-aware access decisions such as manager approvals and delegated administration
-
-### Tradeoffs
-
-- relationship evaluation requires extra graph state and traversal
-- the current implementation focuses on a pragmatic subset of common admin relationships rather than a general policy language
-
-## Observability
-
-- lifecycle service actions emit structured log events with user, role, app, resource scope, permission, and actor context
-- audit records capture inputs that matter for traceability without requiring secret material
-- errors surface directly to the CLI instead of failing silently
-- the web layer closes request-scoped SQLite connections at teardown to keep connection ownership explicit
-
-## Security review
-
-### Input validation
-
-- user fields are normalized and required
-- roles, permissions, and scoped resource identifiers are validated against configuration
-- break-glass duration is constrained by policy
-
-### Injection risk
-
-- all SQLite writes use parameterized queries
-- YAML is loaded with `yaml.safe_load`
-
-### Authorization gaps
-
-- the CLI and web UI are local and unauthenticated by design
-- the web UI includes CSRF protection, but real deployment would still require operator authentication, authorization, TLS, and approval workflows
-
-### Sensitive data exposure
-
-- sample data is fictional
-- logs and audit payloads avoid secrets but may still contain business context entered by the operator, so production use would require retention and privacy review
-
-## Performance review
-
-- access reconciliation uses set arithmetic and indexed lookups
-- SQLite is appropriate for a demo-scale workload
-- audit verification cost is acceptable because it is typically invoked on demand
-
-## Known limitations
-
-- Okta and Entra connectors are fake/in-memory adapters; live API integration is intentionally out of scope for this repo
-- sync is polling-based; webhook processing is not implemented
-- no background scheduler for automatic expiry cleanup
-- no standalone migration framework yet because the schema is intentionally small
-- permission hierarchy expansion is not implemented; reconciliation uses exact matches on the full scoped key
-- provider projection currently targets group membership only
-- no external secrets management because there are no third-party API credentials in this project
+- Separate background execution from request- or command-triggered sync work.
+- Introduce a more formal migration workflow if the schema continues to expand.
+- Broaden projection only when a concrete provider use case justifies additional complexity.

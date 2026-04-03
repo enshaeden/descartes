@@ -1,56 +1,31 @@
-# JSON REST API
+# Descartes JSON API
 
-## Purpose and scope
+## What this is
 
-This repository exposes a versioned JSON REST API beside the existing CLI and server-rendered Flask UI.
+This document describes the versioned JSON API exposed under `/api/v1`. It is the programmatic interface for the same control-plane behavior used by the CLI and the server-rendered web UI.
 
-The API exists to provide a clean programmatic control-plane interface for the same IAM workflows already implemented in the application service:
+## Problem space
 
-- canonical users and lifecycle changes
-- canonical groups and memberships
-- effective and direct permission views
-- durable manual permission grants
-- canonical resource metadata
-- compare workflows
-- provider sync operations
-- audit inspection and verification
+Operators and local automation need an HTTP surface for lifecycle and reconciliation workflows without coupling to internal Python method shapes or browser-oriented form routes. The API exists to expose the implemented control-plane behavior without widening the system boundary beyond what the service already supports.
 
-Important scope notes:
+## Design approach
 
-- The API is additive. It does not replace the HTML operator console.
-- Route handlers call `IdentityLifecycleService`; they do not bypass the service layer or talk directly to the store.
-- This API documents only `/api/v1/...`.
-- The CLI and server-rendered UI inventory remains documented in [`interface-inventory.md`](./interface-inventory.md).
-- The internal in-process service surface remains documented in [`service-api.md`](./service-api.md).
+The API stays close to the service layer and avoids route-local business logic.
 
-## Base URL and versioning
+- All route handlers delegate to `IdentityLifecycleService`.
+- Versioning uses the path prefix `/api/v1`.
+- Request and response bodies use JSON.
+- Error responses use a consistent object shape.
+- HTML operator routes and `/api/v1` routes are documented separately.
 
-- Base path: `/api/v1`
-- Versioning model: path versioning
-- Content type: JSON request and response bodies
+JSON conventions:
 
-Example local base URL:
-
-```text
-http://127.0.0.1:8000/api/v1
-```
-
-## JSON conventions
-
-### Successful reads
-
-- Detail reads return JSON objects directly.
-- Collection reads return an object with an `items` array plus filter and pagination metadata where applicable.
-
-### Mutations
-
-- Mutations return the updated resource state or the service result for the affected control-plane object.
+- Detail reads return a JSON object.
+- Collection reads return an object with an `items` array and filter or pagination metadata where applicable.
 - `POST /users` and `POST /groups` return `201 Created`.
 - Other mutations currently return `200 OK`.
 
-### Errors
-
-Errors use a consistent structure:
+Error shape:
 
 ```json
 {
@@ -64,23 +39,54 @@ Errors use a consistent structure:
 
 Typical status mapping:
 
-- `400` for malformed requests and domain validation failures
-- `404` for missing records and unknown API paths
-- `405` for unsupported methods
-- `409` for other service-layer conflicts
-- `500` for unexpected failures
+- `400` for malformed requests and validation failures.
+- `404` for missing records and unknown API paths.
+- `405` for unsupported methods.
+- `409` for service-layer conflicts.
+- `500` for unexpected failures.
 
-## Authentication and security assumptions
+## Key capabilities
 
-This API is currently local and demo-oriented.
+- User lifecycle reads and mutations.
+- Group reads and membership management.
+- Durable manual permission grant management.
+- Canonical resource listing and metadata updates.
+- Comparison workflows.
+- Provider sync status and sync triggers.
+- Audit reads and audit verification.
 
-- No production-grade authentication or authorization layer is implemented for `/api/v1`.
-- API routes are intentionally separated from the browser form routes.
-- Browser CSRF protection remains in place for the HTML UI, while `/api/v1` uses JSON requests and does not depend on the browser CSRF token flow.
+## Architecture
 
-If stronger authentication is added later, it should be documented as a change to the API contract rather than inferred from the current demo behavior.
+The API is one interface over a shared control-plane implementation.
 
-## Route groups
+```text
+/api/v1 route
+  -> Flask handler
+    -> IdentityLifecycleService
+      -> store, policy, reconciliation, audit, connectors
+```
+
+Boundary notes:
+
+- `/api/v1` is the supported JSON HTTP surface in this repository.
+- The CLI and HTML UI call the same service layer.
+- HTML routes remain browser-oriented operator flows and are not part of this API contract.
+- The internal in-process method surface is documented in [`service-api.md`](./service-api.md).
+
+## Usage
+
+Base URL:
+
+- Base path: `/api/v1`
+- Example local URL: `http://127.0.0.1:8000/api/v1`
+
+Authentication and security assumptions:
+
+- The API is local and intentionally unauthenticated in the current implementation.
+- Browser CSRF protection applies to HTML form routes, not JSON API routes.
+- If authentication is added later, it should be documented as an API contract change rather than assumed.
+
+Route groups:
 
 ### Health
 
@@ -123,7 +129,7 @@ If stronger authentication is added later, it should be documented as a change t
 
 Notes:
 
-- The permission grant routes are for durable `manual` grants, not break-glass access.
+- Permission grant routes manage durable `manual` grants, not break-glass access.
 - Resource patching is limited to editable metadata such as display name, org-unit linkage, external resource ID, and attributes.
 
 ### Compare
@@ -132,7 +138,7 @@ Notes:
 | --- | --- | --- |
 | `POST` | `/api/v1/compare` | Run a supported comparison workflow. |
 
-Request shape:
+Example request:
 
 ```json
 {
@@ -142,7 +148,7 @@ Request shape:
 }
 ```
 
-Current supported modes:
+Supported modes:
 
 - `user_vs_user`
 - `user_vs_role_baseline`
@@ -150,11 +156,8 @@ Current supported modes:
 - `group_vs_group`
 - `effective_access_vs_projection`
 
-Response shape:
+Response groups:
 
-- `mode`
-- `left`
-- `right`
 - `field_differences`
 - `permission_differences`
 - `group_differences`
@@ -174,7 +177,7 @@ Each diff group returns `shared`, `only_left`, `only_right`, and `mismatched`.
 Notes:
 
 - Provider sync accepts `direction` values `inbound`, `outbound`, or `both`.
-- `sync/all` currently uses the existing service behavior for all configured providers.
+- `sync/all` uses the same service behavior as repeated single-provider sync calls.
 
 ### Audit
 
@@ -183,39 +186,22 @@ Notes:
 | `GET` | `/api/v1/audit` | List recent audit events with filters. |
 | `GET` | `/api/v1/audit/verify` | Verify the immutable audit hash chain. |
 
-## Relationship to the CLI and HTML UI
+Programmatic scope versus UI-only behavior:
 
-- The CLI remains available for local scripted flows and demos.
-- The Flask UI remains the browser-oriented operator console.
-- `/api/v1` is the supported JSON HTTP surface implemented in this repo.
-- All three interfaces rely on the same `IdentityLifecycleService`.
+- Exposed under `/api/v1`: users, groups, permission grants, resources, compare, sync, and audit.
+- Still UI-only: break-glass grant creation, break-glass expiry processing, and org-unit create or edit flows.
 
-## What is exposed programmatically vs. still UI-only
+The machine-readable specification is in [`openapi.yaml`](./openapi.yaml).
 
-Exposed under `/api/v1`:
-
-- user search, read, patch, role change, termination, and reactivation
-- group search, read, patch, and membership edits
-- permission search and durable manual grant management
-- canonical resource listing and limited metadata edits
-- compare workflows
-- sync status and sync triggers
-- audit reads and audit verification
-
-Still UI-only in this repository:
-
-- server-rendered overview, detail, and operator-console pages
-- break-glass grant creation
-- break-glass expiry processing
-- org-unit create and edit flows
-
-## Limitations
+## Tradeoffs and limitations
 
 - No production authentication or authorization is implemented for the API.
-- No cursor-based pagination is implemented; current list routes use page/per-page metadata from the existing service layer.
-- No dedicated single-resource read route exists for canonical resources today; the current resource API exposes listing plus metadata patching.
-- The API remains intentionally close to the current control-plane implementation rather than inventing broader unsupported workflows.
+- Pagination uses the current page and per-page service model rather than cursor-based iteration.
+- There is no single-resource read route for canonical resources.
+- The API intentionally reflects the implemented control plane instead of describing broader workflows that do not exist in the service layer.
 
-## Machine-readable specification
+## Future work
 
-The implemented `/api/v1` surface is defined in [`openapi.yaml`](./openapi.yaml).
+- Add authentication and authorization only if the API boundary stops being local-only.
+- Expand resource-specific reads if resource workflows become more central to external automation.
+- Continue narrowing the API to stable contracts where the internal service surface is intentionally broader.
