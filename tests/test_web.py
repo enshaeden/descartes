@@ -148,6 +148,33 @@ def test_web_create_and_edit_user_flow(client, web_app):
     assert any(event["event_type"] == "USER_PROFILE_UPDATED" for event in audit_events)
 
 
+def test_web_default_principal_resolver_preserves_actor_defaults(client, web_app):
+    response = client.post(
+        "/users",
+        data={
+            "_csrf_token": _csrf(client),
+            "user_id": "u5014",
+            "name": "Resolver User",
+            "email": "resolver.user@example.com",
+            "department": "Identity",
+            "role": "iam_analyst",
+            "manager": "Taylor Morgan",
+        },
+        follow_redirects=True,
+    )
+    audit_events = web_app.extensions["identity_lifecycle_service"].show_audit(
+        limit=30,
+        event_type="USER_CREATED",
+        subject_id="u5014",
+    )
+
+    assert response.status_code == 200
+    assert any(
+        event["event_type"] == "USER_CREATED" and event["actor"] == "web.ui"
+        for event in audit_events
+    )
+
+
 def test_user_detail_renders_primary_sections_and_staged_break_glass(client, web_app):
     service = web_app.extensions["identity_lifecycle_service"]
     service.create_user(

@@ -3,6 +3,7 @@
 import sqlite3
 
 from descartes.bootstrap import build_service
+from descartes.domain.iam import ProviderId
 
 
 def test_schema_migration_preserves_legacy_flat_grants(config_dir, database_path):
@@ -119,3 +120,34 @@ def test_schema_initialization_adds_canonical_iam_tables(config_dir, database_pa
         "provider_projection_bindings",
         "provider_action_outbox",
     }.issubset(tables)
+
+
+def test_store_lookup_methods_return_provider_actions_and_drift_records(config_dir, database_path):
+    service = build_service(config_dir=config_dir, database_path=database_path)
+    service.create_user(
+        user_id="u7002",
+        name="Lookup User",
+        email="lookup.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    okta_connector = service.connectors[ProviderId.OKTA]
+    okta_connector.reconcile_group_memberships(
+        group_external_id="okta-g-role-iam-analyst",
+        desired_member_external_ids=set(),
+        correlation_id="tamper",
+    )
+    service.sync_provider(provider_id="okta", direction="inbound", actor="test.sync")
+
+    actions = service.store.list_provider_actions(provider_id=ProviderId.OKTA, subject_id="u7002")
+    drift_records = [
+        service.store.get_drift_record(drift["drift_id"])
+        for drift in service.get_user_state("u7002")["drift_records"]
+    ]
+
+    assert actions
+    assert service.store.get_provider_action_by_id(actions[0].action_id) == actions[0]
+    assert drift_records
+    assert drift_records[0] is not None

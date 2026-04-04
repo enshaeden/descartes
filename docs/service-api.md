@@ -13,9 +13,10 @@ This repository has multiple operator surfaces but one control-plane model. Cont
 The service layer is explicit by design.
 
 - `build_service(...)` in `src/descartes/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
+- `build_service(...)` now also wires the default inline `ProviderActionRunner`, keeping provider action execution behind an internal seam that can later be replaced by a worker-oriented path.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
-- Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action queue processing.
+- Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action staging. Outbound execution still runs inline in the current phase, but now does so through the runner seam.
 - Return values are internal Python payloads for templates, CLI serialization, and route handlers. They are not versioned external contracts.
 
 Common behavior:
@@ -44,9 +45,12 @@ build_service(...)
     -> SQLite store
     -> mock provisioner
     -> provider connectors
+    -> inline provider action runner
 ```
 
 This organization keeps domain rules, persistence, and provider concerns behind a single application boundary. It also allows the CLI, UI, and `/api/v1` to share reconciliation behavior, audit behavior, and read-model generation without route-specific branching.
+
+The web and API layers now also resolve an `OperatorPrincipal` before calling mutating service methods. In the current phase that resolver preserves trusted local-review behavior and still derives the actor string passed into the service, but it establishes the hook point for later authentication and authorization work.
 
 ## Usage
 
@@ -136,5 +140,6 @@ Bootstrap:
 ## Future work
 
 - Split the service if reconciliation, projection, or operator read models outgrow a single application boundary.
+- Replace the default inline provider action runner with a worker-oriented implementation once Phase 1 introduces a dedicated worker runtime.
 - Keep public HTTP contracts narrower than this internal method surface.
 - Add deeper typed response objects only if that reduces ambiguity without duplicating the current service boundary.

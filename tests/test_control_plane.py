@@ -242,6 +242,32 @@ def test_inbound_then_outbound_sync_tracks_and_resolves_drift(service):
     assert len(second_state["projection_bindings"]) == first_binding_count
 
 
+def test_outbound_sync_summary_preserves_stage_and_process_counts(service):
+    service.create_user(
+        user_id="u8350",
+        name="Summary User",
+        email="summary.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    okta_connector = service.connectors[ProviderId.OKTA]
+    okta_connector.reconcile_group_memberships(
+        group_external_id="okta-g-role-iam-analyst",
+        desired_member_external_ids=set(),
+        correlation_id="tamper",
+    )
+
+    result = service.sync_provider(provider_id="okta", direction="outbound", actor="test.sync")
+    outbound = result["outbound"]
+
+    assert outbound["status"] == "success"
+    assert outbound["staged_group_actions"] >= 1
+    assert outbound["processed_group_actions"] >= 1
+    assert "run_id" in outbound
+
+
 def test_provider_action_outbox_retries_transient_failures(service, monkeypatch):
     connector = service.connectors[ProviderId.OKTA]
     original_upsert = connector.upsert_user

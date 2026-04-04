@@ -300,3 +300,28 @@ def test_api_returns_structured_errors(api_client):
     assert "error" in validation_response.get_json()
     assert method_response.status_code == 405
     assert method_response.get_json()["error"]["code"] == "method_not_allowed"
+
+
+def test_api_default_principal_resolver_preserves_actor_defaults(api_client, api_app):
+    response = api_client.post(
+        "/api/v1/users",
+        json={
+            "user_id": "u9010",
+            "name": "Resolver User",
+            "email": "resolver.user@example.com",
+            "department": "Identity",
+            "role": "iam_analyst",
+            "manager": "Taylor Morgan",
+        },
+    )
+    audit_events = api_app.extensions["identity_lifecycle_service"].show_audit(
+        limit=30,
+        event_type="USER_CREATED",
+        subject_id="u9010",
+    )
+
+    assert response.status_code == 201
+    assert any(
+        event["event_type"] == "USER_CREATED" and event["actor"] == "api.v1"
+        for event in audit_events
+    )

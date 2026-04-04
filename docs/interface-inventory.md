@@ -46,6 +46,7 @@ Boundary notes:
 - Treat the CLI as a supported local automation surface.
 - Treat the HTML routes as implementation detail for the local operator console.
 - Use `/api/v1` for programmatic HTTP integrations instead of scraping or automating HTML form routes.
+- Mutating web and API routes now resolve a request principal through the default local-review resolver before deriving the actor string passed to the service. This does not add auth enforcement yet.
 
 ## Usage
 

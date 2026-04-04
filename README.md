@@ -4,6 +4,8 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
+Phase 0 of the next-stage roadmap adds internal seams for worker execution, scheduled maintenance, request principal resolution, and schema management so the repository can evolve toward a service-shaped proof of concept without overclaiming that those runtime roles are fully implemented yet.
+
 ## What Problem It Models
 
 Identity operations are rarely hard because a user record exists. They become hard when role baselines, temporary elevation, manual exceptions, provider state, and audit evidence must stay coherent through the same change. Descartes focuses on that control-plane problem:
@@ -27,8 +29,9 @@ Identity operations are rarely hard because a user record exists. They become ha
 ## Inspect First
 
 1. [`architecture/decisions.md`](architecture/decisions.md) for the system boundaries, tradeoffs, rollback posture, and implementation limits.
-2. [`docs/service-api.md`](docs/service-api.md) for the application-service boundary that every interface shares.
-3. [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh) and the walkthrough below for the fastest end-to-end path through lifecycle, reconciliation, and audit behavior.
+2. [`architecture/runtime-topology.md`](architecture/runtime-topology.md) for the intended app, worker, and scheduler runtime shape and what remains true in the current phase.
+3. [`docs/service-api.md`](docs/service-api.md) for the application-service boundary that every interface shares.
+4. [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh) and the walkthrough below for the fastest end-to-end path through lifecycle, reconciliation, and audit behavior.
 
 ## Review In 5 Minutes
 
@@ -147,6 +150,7 @@ The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/re
 - Break-glass expiry is operator-triggered through `expire-access`; there is no background scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
+- Phase 0 adds internal seams for a future worker, scheduler, request principal resolver, and formal migration workflow, but those seams do not change the current runtime behavior yet.
 
 ## Validation
 

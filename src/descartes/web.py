@@ -15,6 +15,7 @@ from descartes.api import create_api_blueprint, json_error_response
 from descartes.bootstrap import build_service
 from descartes.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
 from descartes.domain.exceptions import IdentityLifecycleError, NotFoundError
+from descartes.interfaces.auth import LocalReviewPrincipalResolver, PrincipalResolver
 from descartes.logging_utils import configure_logging, log_structured
 
 
@@ -23,6 +24,7 @@ def create_app(
     config_dir: Path | None = None,
     database_path: Path | None = None,
     secret_key: str | None = None,
+    principal_resolver: PrincipalResolver | None = None,
 ) -> Flask:
     """Create the Flask application."""
     configure_logging()
@@ -40,6 +42,7 @@ def create_app(
     resolved_database_path = database_path or DEFAULT_DB_PATH
     service = build_service(config_dir=resolved_config_dir, database_path=resolved_database_path)
     app.extensions["identity_lifecycle_service"] = service
+    app.extensions["operator_principal_resolver"] = principal_resolver or LocalReviewPrincipalResolver()
     app.register_blueprint(create_api_blueprint())
     logger = logging.getLogger("descartes.web")
     navigation = [
@@ -100,6 +103,17 @@ def create_app(
             "humanize_label": _humanize_identifier,
             "permission_view_label": _permission_view_label,
         }
+
+    def resolve_request_principal(*, requested_actor: str | None, default_actor: str):
+        resolver = app.extensions.get("operator_principal_resolver")
+        if resolver is None:
+            raise RuntimeError("operator_principal_resolver is not configured.")
+        return resolver.resolve(
+            request=request,
+            surface="web.ui",
+            requested_actor=requested_actor,
+            default_actor=default_actor,
+        )
 
     @app.before_request
     def validate_csrf() -> None:
@@ -433,6 +447,10 @@ def create_app(
     def create_user_route():
         """Create a new user from form input."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             state = service.create_user(
                 user_id=request.form.get("user_id", ""),
                 name=request.form.get("name", ""),
@@ -440,7 +458,7 @@ def create_app(
                 department=request.form.get("department", ""),
                 role=request.form.get("role", ""),
                 manager=request.form.get("manager", ""),
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -458,6 +476,10 @@ def create_app(
     def update_user_route(user_id: str):
         """Update canonical user profile fields from the operator console."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.update_user_profile(
                 user_id=user_id,
                 name=request.form.get("name", ""),
@@ -465,7 +487,7 @@ def create_app(
                 department=request.form.get("department", ""),
                 manager=request.form.get("manager", ""),
                 role=request.form.get("role", ""),
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -483,10 +505,14 @@ def create_app(
     def change_role_route(user_id: str):
         """Preserve the legacy dedicated role change flow."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             state = service.change_role(
                 user_id=user_id,
                 new_role=request.form.get("new_role", ""),
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -504,9 +530,13 @@ def create_app(
     def terminate_user_route(user_id: str):
         """Terminate a user."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.terminate_user(
                 user_id=user_id,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
                 reason=request.form.get("reason", ""),
             )
         except IdentityLifecycleError as exc:
@@ -525,9 +555,13 @@ def create_app(
     def reactivate_user_route(user_id: str):
         """Reactivate a user."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.reactivate_user(
                 user_id=user_id,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
                 reason=request.form.get("reason", ""),
             )
         except IdentityLifecycleError as exc:
@@ -556,6 +590,10 @@ def create_app(
             url_for("user_detail", user_id=user_id) if user_id else url_for("permissions_page"),
         )
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             selection = _resolve_break_glass_selection(
                 grant_selection=grant_selection,
                 app_id=app_id,
@@ -572,7 +610,7 @@ def create_app(
                 permission=selection["permission"],
                 resource_type=selection["resource_type"],
                 resource_id=selection["resource_id"],
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except (IdentityLifecycleError, ValueError) as exc:
             return _handle_domain_error(
@@ -591,7 +629,11 @@ def create_app(
         """Process expired break-glass grants."""
         redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
         try:
-            result = service.expire_access(actor=request.form.get("actor", "web.ui"))
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
+            result = service.expire_access(actor=principal.actor)
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
                 logger=logger,
@@ -608,13 +650,17 @@ def create_app(
     def create_group_route():
         """Create a canonical group."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             state = service.create_group(
                 group_id=request.form.get("group_id", ""),
                 name=request.form.get("name", ""),
                 description=request.form.get("description") or None,
                 org_unit_id=request.form.get("org_unit_id") or None,
                 source=request.form.get("source") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -631,13 +677,17 @@ def create_app(
     def update_group_route(group_id: str):
         """Update canonical group metadata."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.update_group(
                 group_id=group_id,
                 name=request.form.get("name", ""),
                 description=request.form.get("description") or None,
                 org_unit_id=request.form.get("org_unit_id") or None,
                 source=request.form.get("source") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -654,11 +704,15 @@ def create_app(
     def add_group_member_route(group_id: str):
         """Add a direct member to a group."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.add_group_member(
                 group_id=group_id,
                 member_id=request.form.get("member_id", ""),
                 member_type=request.form.get("member_type", ""),
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except (IdentityLifecycleError, ValueError) as exc:
             return _handle_domain_error(
@@ -675,11 +729,15 @@ def create_app(
     def remove_group_member_route(group_id: str):
         """Remove a manual direct member from a group."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.remove_group_member(
                 group_id=group_id,
                 member_id=request.form.get("member_id", ""),
                 member_type=request.form.get("member_type", ""),
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except (IdentityLifecycleError, ValueError) as exc:
             return _handle_domain_error(
@@ -696,11 +754,15 @@ def create_app(
     def create_org_unit_route():
         """Create a canonical org unit."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             state = service.create_org_unit(
                 name=request.form.get("name", ""),
                 parent_org_unit_id=request.form.get("parent_org_unit_id") or None,
                 source=request.form.get("source") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -717,12 +779,16 @@ def create_app(
     def update_org_unit_route(org_unit_id: str):
         """Update a canonical org unit."""
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.update_org_unit(
                 org_unit_id=org_unit_id,
                 name=request.form.get("name", ""),
                 parent_org_unit_id=request.form.get("parent_org_unit_id") or None,
                 source=request.form.get("source") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -740,6 +806,10 @@ def create_app(
         """Add a durable manual permission grant."""
         redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("permissions_page"))
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.add_manual_permission_grant(
                 user_id=request.form.get("user_id", ""),
                 app_id=request.form.get("app_id", ""),
@@ -747,7 +817,7 @@ def create_app(
                 resource_type=request.form.get("resource_type") or None,
                 resource_id=request.form.get("resource_id") or None,
                 reason=request.form.get("reason") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -765,13 +835,17 @@ def create_app(
         """Remove a durable manual permission grant."""
         redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("permissions_page"))
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.remove_manual_permission_grant(
                 user_id=request.form.get("user_id", ""),
                 app_id=request.form.get("app_id", ""),
                 permission=request.form.get("permission") or None,
                 resource_type=request.form.get("resource_type") or None,
                 resource_id=request.form.get("resource_id") or None,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -791,10 +865,14 @@ def create_app(
         provider = request.form.get("provider", "")
         direction = request.form.get("direction", "both")
         try:
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
             service.sync_provider(
                 provider_id=provider,
                 direction=direction,
-                actor=request.form.get("actor", "web.ui"),
+                actor=principal.actor,
             )
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
@@ -813,7 +891,11 @@ def create_app(
         """Run sync for all providers."""
         redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
         try:
-            service.sync_all_providers(actor=request.form.get("actor", "web.ui"))
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
+            service.sync_all_providers(actor=principal.actor)
         except IdentityLifecycleError as exc:
             return _handle_domain_error(
                 logger=logger,

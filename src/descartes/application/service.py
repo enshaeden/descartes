@@ -8,6 +8,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from descartes.application.authorization import AuthorizationEngine
+from descartes.application.provider_actions import InlineProviderActionRunner, ProviderActionRunner
 from descartes.domain.exceptions import DomainValidationError, NotFoundError
 from descartes.domain.iam import (
     CONTROL_PLANE_SOURCE,
@@ -75,12 +76,27 @@ class IdentityLifecycleService:
             relation_grants=(),
         )
         self.connectors = connectors or {}
+        self.provider_action_runner: ProviderActionRunner | None = None
         self.authorization = AuthorizationEngine(iam_config=self.iam_config, store=store)
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def initialize(self) -> None:
         """Ensure the backing store schema exists."""
         self.store.initialize_schema()
+
+    def _set_provider_action_runner(self, runner: ProviderActionRunner) -> None:
+        """Inject the provider action runner used for outbound execution."""
+        self.provider_action_runner = runner
+
+    def _require_provider_action_runner(self) -> ProviderActionRunner:
+        if self.provider_action_runner is None:
+            self.provider_action_runner = InlineProviderActionRunner(
+                store=self.store,
+                execute_action=self._execute_provider_action,
+                retry_delay_seconds=self._provider_action_retry_delay_seconds,
+                max_attempts=self.MAX_PROVIDER_ACTION_ATTEMPTS,
+            )
+        return self.provider_action_runner
 
     def create_user(
         self,
@@ -2125,20 +2141,14 @@ class IdentityLifecycleService:
             occurred_at=occurred_at,
         )
         try:
-            target_users = self.store.list_users()
-            if user_ids is not None:
-                target_users = [user for user in target_users if user.user_id in user_ids]
-            staged_user_actions = 0
-            for user in target_users:
-                if self._stage_provider_user_actions(
-                    provider_id=provider_id,
-                    user=user,
-                    actor=actor,
-                    occurred_at=occurred_at,
-                    run_id=run_id,
-                ):
-                    staged_user_actions += 1
-
+            target_users = self._outbound_target_users(user_ids=user_ids)
+            staged_user_actions = self._stage_outbound_user_actions(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                target_users=target_users,
+            )
             user_action_results = self._process_provider_action_queue(
                 provider_id=provider_id,
                 actor=actor,
@@ -2151,46 +2161,13 @@ class IdentityLifecycleService:
                 ),
                 force_retry=force_retry,
             )
-
-            desired_group_memberships = self._desired_group_memberships(provider_id)
-            matched_bindings: list[ProviderProjectionBinding] = []
-            for user in target_users:
-                link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
-                if link is None or link.external_id is None or user.status != UserStatus.ACTIVE:
-                    continue
-                for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider_id):
-                    matched_bindings.append(
-                        ProviderProjectionBinding(
-                            provider_id=provider_id,
-                            user_id=user.user_id,
-                            target_type=ProjectionTargetType.GROUP,
-                            target_id=rule.target_id,
-                            binding_key=rule.rule_id,
-                            desired_hash=self._hash_values([link.external_id]),
-                            observed_hash=None,
-                            status="pending",
-                            last_reconciled_at=None,
-                            last_correlation_id=run_id,
-                        )
-                    )
-
-            staged_group_actions = 0
-            for group_external_id, desired_member_external_ids in sorted(desired_group_memberships.items()):
-                self._enqueue_provider_action(
-                    provider_id=provider_id,
-                    action_type=ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,
-                    idempotency_key=f"group:{group_external_id}:membership",
-                    subject_id=group_external_id,
-                    correlation_id=run_id,
-                    occurred_at=occurred_at,
-                    payload={
-                        "group_external_id": group_external_id,
-                        "members": ",".join(sorted(desired_member_external_ids)),
-                    },
-                    actor=actor,
-                )
-                staged_group_actions += 1
-
+            staged_group_actions, matched_bindings = self._stage_outbound_group_actions(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                target_users=target_users,
+            )
             group_action_results = self._process_provider_action_queue(
                 provider_id=provider_id,
                 actor=actor,
@@ -2199,35 +2176,12 @@ class IdentityLifecycleService:
                 action_types=(ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,),
                 force_retry=force_retry,
             )
-
-            connector = self._require_connector(provider_id)
-            for binding in matched_bindings:
-                link = self.store.get_external_identity_link(user_id=binding.user_id, provider_id=provider_id)
-                if link is None or link.external_id is None:
-                    continue
-                group_action = self.store.get_provider_action(
-                    provider_id=provider_id,
-                    idempotency_key=f"group:{binding.target_id}:membership",
-                )
-                observed_member_ids = connector.list_group_members(binding.target_id)
-                self.store.upsert_projection_binding(
-                    ProviderProjectionBinding(
-                        provider_id=binding.provider_id,
-                        user_id=binding.user_id,
-                        target_type=binding.target_type,
-                        target_id=binding.target_id,
-                        binding_key=binding.binding_key,
-                        desired_hash=binding.desired_hash,
-                        observed_hash=self._hash_values(sorted(observed_member_ids)),
-                        status=(
-                            "in_sync"
-                            if link.external_id in observed_member_ids
-                            else group_action.status.value if group_action else "pending"
-                        ),
-                        last_reconciled_at=occurred_at,
-                        last_correlation_id=run_id,
-                    )
-                )
+            self._refresh_projection_bindings(
+                provider_id=provider_id,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                matched_bindings=matched_bindings,
+            )
             self._recalculate_provider_drift(provider_id=provider_id, occurred_at=occurred_at)
             self._record_sync_state(
                 provider_id=provider_id,
@@ -2289,6 +2243,119 @@ class IdentityLifecycleService:
                 occurred_at=occurred_at,
             )
             raise
+
+    def _outbound_target_users(self, *, user_ids: set[str] | None) -> list[UserRecord]:
+        target_users = self.store.list_users()
+        if user_ids is None:
+            return target_users
+        return [user for user in target_users if user.user_id in user_ids]
+
+    def _stage_outbound_user_actions(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+        run_id: str,
+        target_users: list[UserRecord],
+    ) -> int:
+        staged_user_actions = 0
+        for user in target_users:
+            if self._stage_provider_user_actions(
+                provider_id=provider_id,
+                user=user,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+            ):
+                staged_user_actions += 1
+        return staged_user_actions
+
+    def _stage_outbound_group_actions(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+        run_id: str,
+        target_users: list[UserRecord],
+    ) -> tuple[int, list[ProviderProjectionBinding]]:
+        desired_group_memberships = self._desired_group_memberships(provider_id)
+        matched_bindings: list[ProviderProjectionBinding] = []
+        for user in target_users:
+            link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
+            if link is None or link.external_id is None or user.status != UserStatus.ACTIVE:
+                continue
+            for rule in self._matching_projection_rules_for_user(user=user, provider_id=provider_id):
+                matched_bindings.append(
+                    ProviderProjectionBinding(
+                        provider_id=provider_id,
+                        user_id=user.user_id,
+                        target_type=ProjectionTargetType.GROUP,
+                        target_id=rule.target_id,
+                        binding_key=rule.rule_id,
+                        desired_hash=self._hash_values([link.external_id]),
+                        observed_hash=None,
+                        status="pending",
+                        last_reconciled_at=None,
+                        last_correlation_id=run_id,
+                    )
+                )
+
+        staged_group_actions = 0
+        for group_external_id, desired_member_external_ids in sorted(desired_group_memberships.items()):
+            self._enqueue_provider_action(
+                provider_id=provider_id,
+                action_type=ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,
+                idempotency_key=f"group:{group_external_id}:membership",
+                subject_id=group_external_id,
+                correlation_id=run_id,
+                occurred_at=occurred_at,
+                payload={
+                    "group_external_id": group_external_id,
+                    "members": ",".join(sorted(desired_member_external_ids)),
+                },
+                actor=actor,
+            )
+            staged_group_actions += 1
+        return staged_group_actions, matched_bindings
+
+    def _refresh_projection_bindings(
+        self,
+        *,
+        provider_id: ProviderId,
+        occurred_at: datetime,
+        run_id: str,
+        matched_bindings: list[ProviderProjectionBinding],
+    ) -> None:
+        connector = self._require_connector(provider_id)
+        for binding in matched_bindings:
+            link = self.store.get_external_identity_link(user_id=binding.user_id, provider_id=provider_id)
+            if link is None or link.external_id is None:
+                continue
+            group_action = self.store.get_provider_action(
+                provider_id=provider_id,
+                idempotency_key=f"group:{binding.target_id}:membership",
+            )
+            observed_member_ids = connector.list_group_members(binding.target_id)
+            self.store.upsert_projection_binding(
+                ProviderProjectionBinding(
+                    provider_id=binding.provider_id,
+                    user_id=binding.user_id,
+                    target_type=binding.target_type,
+                    target_id=binding.target_id,
+                    binding_key=binding.binding_key,
+                    desired_hash=binding.desired_hash,
+                    observed_hash=self._hash_values(sorted(observed_member_ids)),
+                    status=(
+                        "in_sync"
+                        if link.external_id in observed_member_ids
+                        else group_action.status.value if group_action else "pending"
+                    ),
+                    last_reconciled_at=occurred_at,
+                    last_correlation_id=run_id,
+                )
+            )
 
     def _stage_provider_user_actions(
         self,
@@ -2455,123 +2522,15 @@ class IdentityLifecycleService:
         action_types: tuple[ProviderActionType, ...],
         force_retry: bool,
     ) -> dict[str, int]:
-        processed = 0
-        succeeded = 0
-        retried = 0
-        failed = 0
-        queued_actions = self.store.list_provider_actions(
+        summary = self._require_provider_action_runner().run_pending_actions(
             provider_id=provider_id,
-            statuses=(ProviderActionStatus.PENDING, ProviderActionStatus.RETRY_SCHEDULED),
+            actor=actor,
+            occurred_at=occurred_at,
+            run_id=run_id,
+            action_types=action_types,
+            force_retry=force_retry,
         )
-        for action in queued_actions:
-            if action.action_type not in action_types:
-                continue
-            if (
-                action.status == ProviderActionStatus.RETRY_SCHEDULED
-                and not force_retry
-                and action.next_attempt_at is not None
-                and action.next_attempt_at > occurred_at
-            ):
-                continue
-            processed += 1
-            processing = ProviderActionRecord(
-                action_id=action.action_id,
-                provider_id=action.provider_id,
-                action_type=action.action_type,
-                idempotency_key=action.idempotency_key,
-                subject_id=action.subject_id,
-                correlation_id=run_id,
-                status=ProviderActionStatus.PROCESSING,
-                attempt_count=action.attempt_count,
-                payload=action.payload,
-                external_id=action.external_id,
-                next_attempt_at=action.next_attempt_at,
-                last_attempted_at=occurred_at,
-                last_error=action.last_error,
-                created_at=action.created_at,
-                updated_at=occurred_at,
-            )
-            self.store.update_provider_action(processing)
-            result = self._execute_provider_action(
-                action=processing,
-                actor=actor,
-                occurred_at=occurred_at,
-                correlation_id=run_id,
-            )
-            attempts = action.attempt_count + 1
-            if result.success:
-                succeeded += 1
-                self.store.update_provider_action(
-                    ProviderActionRecord(
-                        action_id=processing.action_id,
-                        provider_id=processing.provider_id,
-                        action_type=processing.action_type,
-                        idempotency_key=processing.idempotency_key,
-                        subject_id=processing.subject_id,
-                        correlation_id=run_id,
-                        status=ProviderActionStatus.SUCCEEDED,
-                        attempt_count=attempts,
-                        payload=processing.payload,
-                        external_id=result.external_id or processing.external_id,
-                        next_attempt_at=None,
-                        last_attempted_at=occurred_at,
-                        last_error=None,
-                        created_at=processing.created_at,
-                        updated_at=occurred_at,
-                    )
-                )
-            else:
-                retry_status = (
-                    ProviderActionStatus.FAILED
-                    if attempts >= self.MAX_PROVIDER_ACTION_ATTEMPTS
-                    else ProviderActionStatus.RETRY_SCHEDULED
-                )
-                if retry_status == ProviderActionStatus.RETRY_SCHEDULED:
-                    retried += 1
-                else:
-                    failed += 1
-                self.store.update_provider_action(
-                    ProviderActionRecord(
-                        action_id=processing.action_id,
-                        provider_id=processing.provider_id,
-                        action_type=processing.action_type,
-                        idempotency_key=processing.idempotency_key,
-                        subject_id=processing.subject_id,
-                        correlation_id=run_id,
-                        status=retry_status,
-                        attempt_count=attempts,
-                        payload=processing.payload,
-                        external_id=processing.external_id,
-                        next_attempt_at=(
-                            occurred_at + timedelta(seconds=self._provider_action_retry_delay_seconds(attempts))
-                            if retry_status == ProviderActionStatus.RETRY_SCHEDULED
-                            else None
-                        ),
-                        last_attempted_at=occurred_at,
-                        last_error=result.error or "provider action failed",
-                        created_at=processing.created_at,
-                        updated_at=occurred_at,
-                    )
-                )
-            self.store.append_audit_event(
-                event_type="PROVIDER_ACTION_RESULT",
-                actor=actor,
-                subject_id=processing.subject_id,
-                payload={
-                    "provider": provider_id.value,
-                    "action_id": processing.action_id,
-                    "requested_action": processing.action_type.value,
-                    "attempt_count": attempts,
-                    "result": result.to_dict(),
-                },
-                occurred_at=occurred_at,
-            )
-        return {
-            "processed": processed,
-            "succeeded": succeeded,
-            "retried": retried,
-            "failed": failed,
-        }
+        return summary.to_dict()
 
     def _execute_provider_action(
         self,

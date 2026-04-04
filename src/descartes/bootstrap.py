@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from descartes.application.provider_actions import InlineProviderActionRunner
 from descartes.application.service import IdentityLifecycleService
 from descartes.infrastructure.config_loader import load_catalog
 from descartes.infrastructure.connectors import build_connectors
@@ -24,6 +25,14 @@ def build_service(*, config_dir: Path, database_path: Path) -> IdentityLifecycle
         provisioner=provisioner,
         iam_config=iam_config,
         connectors=connectors,
+    )
+    service._set_provider_action_runner(
+        InlineProviderActionRunner(
+            store=store,
+            execute_action=service._execute_provider_action,
+            retry_delay_seconds=service._provider_action_retry_delay_seconds,
+            max_attempts=service.MAX_PROVIDER_ACTION_ATTEMPTS,
+        )
     )
     service.initialize()
     return service

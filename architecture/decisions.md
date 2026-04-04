@@ -226,8 +226,9 @@ Security review:
 Read this file after the README when reviewing system shape or evaluating whether a behavior is deliberate. Then use:
 
 1. [`docs/service-api.md`](../docs/service-api.md) for the lifecycle and reconciliation surface.
-2. [`docs/interface-inventory.md`](../docs/interface-inventory.md) for the operator-facing interfaces.
-3. [`docs/api.md`](../docs/api.md) for the versioned JSON contract.
+2. [`architecture/runtime-topology.md`](./runtime-topology.md) for the intended app, worker, and scheduler runtime split and the current phase baseline.
+3. [`docs/interface-inventory.md`](../docs/interface-inventory.md) for the operator-facing interfaces.
+4. [`docs/api.md`](../docs/api.md) for the versioned JSON contract.
 
 ## Tradeoffs and limitations
 
@@ -240,6 +241,7 @@ Read this file after the README when reviewing system shape or evaluating whethe
 
 ## Future work
 
-- Separate background execution from request- or command-triggered sync work.
-- Introduce a more formal migration workflow if the schema continues to expand.
+- Separate background execution from request- or command-triggered sync work. Phase 0 now adds an internal provider action runner seam without enabling a separate worker yet.
+- Introduce scheduled maintenance around existing service methods instead of relying on manual expiry and sync invocation.
+- Introduce a more formal migration workflow now that schema initialization is separated from the main store implementation.
 - Broaden projection only when a concrete provider use case justifies additional complexity.

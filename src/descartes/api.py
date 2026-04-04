@@ -85,6 +85,11 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/users")
     def create_user():
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().create_user(
             user_id=_required_string(payload, "user_id"),
             name=_required_string(payload, "name"),
@@ -92,7 +97,7 @@ def create_api_blueprint() -> Blueprint:
             department=_required_string(payload, "department"),
             role=_required_string(payload, "role"),
             manager=_required_string(payload, "manager"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 201
 
@@ -105,9 +110,14 @@ def create_api_blueprint() -> Blueprint:
         payload = _json_object()
         if not any(field in payload for field in ("name", "email", "department", "manager", "role")):
             raise BadRequest("At least one mutable user field is required.")
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         kwargs: dict[str, object] = {
             "user_id": user_id,
-            "actor": _string_field(payload, "actor", default="api.v1"),
+            "actor": principal.actor,
         }
         for field_name, allow_null in (
             ("name", False),
@@ -124,30 +134,45 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/users/<user_id>/role")
     def change_role(user_id: str):
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().change_role(
             user_id=user_id,
             new_role=_required_string(payload, "new_role"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
     @api.post("/users/<user_id>/terminate")
     def terminate_user(user_id: str):
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().terminate_user(
             user_id=user_id,
             reason=_required_string(payload, "reason"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
     @api.post("/users/<user_id>/reactivate")
     def reactivate_user(user_id: str):
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().reactivate_user(
             user_id=user_id,
             reason=_required_string(payload, "reason"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
@@ -167,13 +192,18 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/groups")
     def create_group():
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().create_group(
             group_id=_required_string(payload, "group_id"),
             name=_required_string(payload, "name"),
             description=_string_field(payload, "description", allow_null=True, default=None),
             org_unit_id=_string_field(payload, "org_unit_id", allow_null=True, default=None),
             source=_string_field(payload, "source", default=None),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 201
 
@@ -186,9 +216,14 @@ def create_api_blueprint() -> Blueprint:
         payload = _json_object()
         if not any(field in payload for field in ("name", "description", "org_unit_id", "source")):
             raise BadRequest("At least one mutable group field is required.")
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         kwargs: dict[str, object] = {
             "group_id": group_id,
-            "actor": _string_field(payload, "actor", default="api.v1"),
+            "actor": principal.actor,
         }
         for field_name, allow_null in (
             ("name", False),
@@ -204,22 +239,32 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/groups/<group_id>/members")
     def add_group_member(group_id: str):
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().add_group_member(
             group_id=group_id,
             member_id=_required_string(payload, "member_id"),
             member_type=_required_string(payload, "member_type"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
     @api.delete("/groups/<group_id>/members")
     def remove_group_member(group_id: str):
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().remove_group_member(
             group_id=group_id,
             member_id=_required_string(payload, "member_id"),
             member_type=_required_string(payload, "member_type"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
@@ -241,6 +286,11 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/permissions/grants")
     def add_manual_permission_grant():
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().add_manual_permission_grant(
             user_id=_required_string(payload, "user_id"),
             app_id=_required_string(payload, "app_id"),
@@ -248,20 +298,25 @@ def create_api_blueprint() -> Blueprint:
             resource_type=_string_field(payload, "resource_type", allow_null=True, default=None),
             resource_id=_string_field(payload, "resource_id", allow_null=True, default=None),
             reason=_string_field(payload, "reason", allow_null=True, default=None),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
     @api.delete("/permissions/grants")
     def remove_manual_permission_grant():
         payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         state = _service().remove_manual_permission_grant(
             user_id=_required_string(payload, "user_id"),
             app_id=_required_string(payload, "app_id"),
             permission=_required_string(payload, "permission"),
             resource_type=_string_field(payload, "resource_type", allow_null=True, default=None),
             resource_id=_string_field(payload, "resource_id", allow_null=True, default=None),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return state, 200
 
@@ -280,9 +335,14 @@ def create_api_blueprint() -> Blueprint:
         payload = _json_object()
         if not any(field in payload for field in ("display_name", "external_resource_id", "org_unit_id", "attributes")):
             raise BadRequest("At least one mutable resource field is required.")
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         kwargs: dict[str, object] = {
             "resource_id": resource_id,
-            "actor": _string_field(payload, "actor", default="api.v1"),
+            "actor": principal.actor,
         }
         if "display_name" in payload:
             kwargs["display_name"] = _string_field(payload, "display_name", default=None)
@@ -327,18 +387,28 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/sync/providers/<provider_id>")
     def sync_provider(provider_id: str):
         payload = _json_object(required=False)
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         result = _service().sync_provider(
             provider_id=provider_id,
             direction=_string_field(payload, "direction", default="both"),
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return result, 200
 
     @api.post("/sync/all")
     def sync_all():
         payload = _json_object(required=False)
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
         result = _service().sync_all_providers(
-            actor=_string_field(payload, "actor", default="api.v1"),
+            actor=principal.actor,
         )
         return result, 200
 
@@ -392,6 +462,18 @@ def _service():
     if service is None:
         raise RuntimeError("identity_lifecycle_service is not configured.")
     return service
+
+
+def _request_principal(*, surface: str, requested_actor: str | None, default_actor: str):
+    resolver = current_app.extensions.get("operator_principal_resolver")
+    if resolver is None:
+        raise RuntimeError("operator_principal_resolver is not configured.")
+    return resolver.resolve(
+        request=request,
+        surface=surface,
+        requested_actor=requested_actor,
+        default_actor=default_actor,
+    )
 
 
 def _json_object(*, required: bool = True) -> dict[str, object]:
