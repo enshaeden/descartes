@@ -14,13 +14,15 @@ Identity operations are rarely hard because a user record exists. They become ha
 - drift detection and projection review
 - audit evidence that can be verified after the fact
 
-## Why This Implementation Is Worth Reviewing
+## Implemented Scope
 
-- A single `IdentityLifecycleService` owns lifecycle mutation, access reconciliation, audit writes, and provider projection so interface layers stay thin.
-- Access is modeled as `app + optional resource scope + permission`, which keeps provider-specific semantics at the edge instead of inside the core domain.
-- Outbound provider work is staged in SQLite before execution, which makes retry state, failures, and pending actions inspectable.
-- Audit records are append-only and hash-linked, so lifecycle and access changes can be verified instead of only displayed.
-- The repo stays honest about its limits: the connectors are fake, the queue runs inline, and the runtime is local-only.
+- Canonical lifecycle operations for create, role change, termination, and reactivation.
+- Scoped access derived from role baselines, manual grants, break-glass grants, and relationship-based rules.
+- Inbound and outbound Okta and Entra sync with provider-linked identities and projection bindings.
+- Durable provider action staging in SQLite with visible action history and retry metadata.
+- Drift inspection and compare workflows across canonical, projected, and provider-linked state.
+- Append-only audit events with hash-chain verification.
+- One application service shared by the CLI, server-rendered UI, and `/api/v1`.
 
 ## Inspect First
 
@@ -39,6 +41,8 @@ python3 -m pip install -e ".[dev]"
 python3 -m descartes init-db --db-path state/review.db
 ```
 
+After `pip install -e`, the `descartes` and `descartes-web` console scripts are also available. The walkthrough below uses `python3 -m descartes` to keep the invocation path explicit.
+
 Create a canonical user and inspect the baseline access derived from role policy:
 
 ```bash
@@ -55,7 +59,7 @@ python3 -m descartes create-user \
 python3 -m descartes show-user --db-path state/review.db --user-id u2001
 ```
 
-Reviewer takeaway: canonical user state, baseline grants, effective access, and projection-related read models are generated from one control-plane mutation.
+Reviewer takeaway: the user view exposes canonical lifecycle state, baseline grants, effective access, linked identities, and projection-related read models from one control-plane mutation.
 
 Grant temporary emergency access and inspect the resulting user state:
 
@@ -75,7 +79,7 @@ python3 -m descartes grant-break-glass \
 python3 -m descartes show-user --db-path state/review.db --user-id u2001
 ```
 
-Reviewer takeaway: emergency elevation is tracked separately from baseline access and remains visible as a time-bound source of authority.
+Reviewer takeaway: emergency elevation appears as a distinct time-bound grant source alongside baseline access.
 
 Project the current state to a provider and inspect sync visibility:
 
@@ -90,9 +94,9 @@ python3 -m descartes show-sync-status --db-path state/review.db
 python3 -m descartes show-user --db-path state/review.db --user-id u2001
 ```
 
-Reviewer takeaway: Descartes keeps desired state, provider actions, projection bindings, and drift records inspectable even though provider processing still runs inline.
+Reviewer takeaway: the sync and user views expose provider actions, projection bindings, and drift-related state even though provider processing still runs inline.
 
-Terminate the user, inspect the queued retry state, then reactivate and verify the evidence chain:
+Terminate the user, inspect the resulting lifecycle state, then reactivate and verify the evidence chain:
 
 ```bash
 python3 -m descartes terminate-user \
@@ -113,7 +117,7 @@ python3 -m descartes show-audit --db-path state/review.db --limit 20
 python3 -m descartes verify-audit --db-path state/review.db
 ```
 
-Reviewer takeaway: lifecycle changes can schedule retryable provider work, that retry state stays visible in the user view, and the audit chain still ties the full sequence together.
+Reviewer takeaway: lifecycle changes produce additional provider actions and audit events that remain visible in the user and audit views.
 
 If you prefer a browser view after running the walkthrough:
 
