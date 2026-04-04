@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from identity_lifecycle_lab.web import create_app
+from descartes.web import create_app
 
 
 @pytest.fixture

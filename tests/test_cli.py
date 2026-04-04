@@ -3,8 +3,8 @@
 import argparse
 from pathlib import Path
 
-from identity_lifecycle_lab.cli import build_parser, main
-from identity_lifecycle_lab.web import build_parser as build_web_parser
+from descartes.cli import build_parser, main
+from descartes.web import build_parser as build_web_parser
 
 
 def test_cli_accepts_db_path_after_subcommand(tmp_path: Path):

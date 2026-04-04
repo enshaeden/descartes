@@ -9,8 +9,8 @@ from pathlib import Path
 
 import yaml
 
-from identity_lifecycle_lab.cli import build_parser
-from identity_lifecycle_lab.web import create_app
+from descartes.cli import build_parser
+from descartes.web import create_app
 
 
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -150,7 +150,7 @@ def _api_http_routes(*, config_dir: Path, database_path: Path) -> set[tuple[str,
 
 
 def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, set[str]]]:
-    source = _read(project_root / "src" / "identity_lifecycle_lab" / "web.py")
+    source = _read(project_root / "src" / "descartes" / "web.py")
     module = ast.parse(source)
     routes: dict[tuple[str, str], dict[str, set[str]]] = {}
 
@@ -222,7 +222,7 @@ def _openapi_style_path(path: str) -> str:
 
 
 def _public_service_methods(project_root: Path) -> set[str]:
-    source = _read(project_root / "src" / "identity_lifecycle_lab" / "application" / "service.py")
+    source = _read(project_root / "src" / "descartes" / "application" / "service.py")
     module = ast.parse(source)
     for node in module.body:
         if isinstance(node, ast.ClassDef) and node.name == "IdentityLifecycleService":
@@ -240,7 +240,7 @@ def test_api_doc_tracks_cli_command_inventory(project_root: Path) -> None:
     actual = _cli_commands()
 
     assert documented == actual, (
-        "docs/interface-inventory.md command inventory is out of sync with src/identity_lifecycle_lab/cli.py. "
+        "docs/interface-inventory.md command inventory is out of sync with src/descartes/cli.py. "
         f"Documented={sorted(documented)} actual={sorted(actual)}"
     )
 
@@ -251,7 +251,7 @@ def test_api_doc_tracks_cli_command_flags(project_root: Path) -> None:
     actual = _cli_command_flags()
 
     assert documented == actual, (
-        "docs/interface-inventory.md CLI flag documentation is out of sync with src/identity_lifecycle_lab/cli.py. "
+        "docs/interface-inventory.md CLI flag documentation is out of sync with src/descartes/cli.py. "
         f"Documented={_sorted_mapping_repr(documented)} "
         f"actual={_sorted_mapping_repr(actual)}"
     )
@@ -267,7 +267,7 @@ def test_api_doc_tracks_http_route_inventory(
     actual = _ui_http_routes(config_dir=config_dir, database_path=database_path)
 
     assert documented == actual, (
-        "docs/interface-inventory.md route inventory is out of sync with src/identity_lifecycle_lab/web.py. "
+        "docs/interface-inventory.md route inventory is out of sync with src/descartes/web.py. "
         f"Documented={sorted(documented)} actual={sorted(actual)}"
     )
 
@@ -278,7 +278,7 @@ def test_api_doc_tracks_http_route_inputs(project_root: Path) -> None:
     actual = _http_route_inputs(project_root)
 
     assert set(documented) == set(actual), (
-        "docs/interface-inventory.md route input documentation is out of sync with src/identity_lifecycle_lab/web.py. "
+        "docs/interface-inventory.md route input documentation is out of sync with src/descartes/web.py. "
         f"Documented routes={sorted(documented)} actual routes={sorted(actual)}"
     )
 
@@ -343,6 +343,6 @@ def test_service_api_doc_tracks_public_service_methods(project_root: Path) -> No
 
     assert documented == actual, (
         "docs/service-api.md documented method inventory is out of sync with "
-        "src/identity_lifecycle_lab/application/service.py. "
+        "src/descartes/application/service.py. "
         f"Documented={sorted(documented)} actual={sorted(actual)}"
     )

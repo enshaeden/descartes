@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from identity_lifecycle_lab.web import create_app
+from descartes.web import create_app
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def test_overview_renders_sidebar_navigation(client):
     response = client.get("/")
 
     assert response.status_code == 200
-    assert b"IAM Operator Console" in response.data
+    assert b"Identity Control Plane" in response.data
     assert b"Overview" in response.data
     assert b"Users" in response.data
     assert b"Groups" in response.data

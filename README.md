@@ -1,133 +1,153 @@
 # Descartes
 
-## What this is
+Descartes is an identity lifecycle and reconciliation control-plane case study. It models how canonical workforce state, access intent, provider projection, drift, and audit evidence interact when user changes cross system boundaries.
 
-Descartes is a local control-plane model for identity lifecycle, access state, and provider reconciliation. It stores canonical state in SQLite, applies policy from YAML, and exposes the same behavior through a CLI, a server-rendered web UI, and a versioned JSON API. The current Python package and entry points retain the `identity_lifecycle_lab` and `identity-lifecycle-lab` names.
+The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-## Problem space
+## What Problem It Models
 
-Identity lifecycle work becomes difficult when role baselines, manual exceptions, temporary elevation, provider state, and audit evidence must remain consistent across the same change. The operational problem is not creating records. It is reconciling canonical intent with projected provider state and retaining deterministic evidence for what changed, why it changed, and what remains out of sync.
+Identity operations are rarely hard because a user record exists. They become hard when role baselines, temporary elevation, manual exceptions, provider state, and audit evidence must stay coherent through the same change. Descartes focuses on that control-plane problem:
 
-## Design approach
+- canonical state versus provider-observed state
+- scoped access policy versus provider-native constructs
+- durable outbound action staging and retry visibility
+- drift detection and projection review
+- audit evidence that can be verified after the fact
 
-The system keeps a canonical control plane and pushes provider-specific behavior to the edge.
+## Why This Implementation Is Worth Reviewing
 
-- Canonical users, groups, org units, resources, and relationship tuples are stored locally.
-- Access is modeled as `app + optional resource scope + permission` instead of provider-native grant shapes.
-- Lifecycle and access changes flow through `IdentityLifecycleService`, which owns reconciliation, audit emission, and provider projection.
-- Policy remains in `config/` so role baselines, break-glass policy, application schemas, field authority, and projection rules do not require code changes.
-- Outbound provider work is staged durably before execution so retries and drift remain inspectable.
+- A single `IdentityLifecycleService` owns lifecycle mutation, access reconciliation, audit writes, and provider projection so interface layers stay thin.
+- Access is modeled as `app + optional resource scope + permission`, which keeps provider-specific semantics at the edge instead of inside the core domain.
+- Outbound provider work is staged in SQLite before execution, which makes retry state, failures, and pending actions inspectable.
+- Audit records are append-only and hash-linked, so lifecycle and access changes can be verified instead of only displayed.
+- The repo stays honest about its limits: the connectors are fake, the queue runs inline, and the runtime is local-only.
 
-## Key capabilities
+## Inspect First
 
-- Canonical lifecycle operations for create, role change, terminate, and reactivate.
-- Scoped RBAC, relationship-derived access, durable manual grants, and time-bound break-glass access.
-- Inbound and outbound Okta and Entra sync with drift tracking and projection bindings.
-- Append-only audit records with trigger-enforced immutability and hash-chain verification.
-- A shared application service behind the CLI, web UI, and `/api/v1`.
+1. [`architecture/decisions.md`](architecture/decisions.md) for the system boundaries, tradeoffs, rollback posture, and implementation limits.
+2. [`docs/service-api.md`](docs/service-api.md) for the application-service boundary that every interface shares.
+3. [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh) and the walkthrough below for the fastest end-to-end path through lifecycle, reconciliation, and audit behavior.
 
-## Architecture
+## Review In 5 Minutes
 
-The repository is organized around control-plane boundaries rather than interface boundaries.
-
-```text
-CLI / Web UI / JSON API
-  -> bootstrap.build_service(...)
-    -> IdentityLifecycleService
-      -> domain policy and grant model
-      -> SQLite store
-      -> provider connectors and projection engine
-      -> audit log
-```
-
-Primary directories:
-
-- `src/identity_lifecycle_lab/domain/`: immutable domain types, IAM config types, and access validation.
-- `src/identity_lifecycle_lab/application/`: lifecycle orchestration, reconciliation, comparison, sync, and operator read models.
-- `src/identity_lifecycle_lab/infrastructure/`: YAML loading, SQLite persistence, fake provider connectors, and mock provisioning targets.
-- `config/`: application catalog, role baselines, break-glass policy, and IAM control-plane configuration.
-- `docs/`: operator and contributor interface references.
-- `architecture/decisions.md`: design constraints, tradeoffs, rollback notes, and known limits.
-
-Reviewer entry points:
-
-1. Read [`architecture/decisions.md`](architecture/decisions.md) for the system boundaries and tradeoffs.
-2. Read [`docs/service-api.md`](docs/service-api.md) for the lifecycle and reconciliation surface.
-3. Read [`docs/api.md`](docs/api.md) and [`docs/interface-inventory.md`](docs/interface-inventory.md) for the operator-facing interfaces.
-
-## Usage
-
-Local setup:
+Install and initialize an isolated review database:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
-python -m identity_lifecycle_lab init-db
-identity-lifecycle-lab-web --db-path state/identity-lifecycle-lab.db --port 8000
+python3 -m pip install -e ".[dev]"
+python3 -m descartes init-db --db-path state/review.db
 ```
 
-The default database path is `state/identity-lifecycle-lab.db`. Override it with `--db-path` when required.
-
-Core operator flows:
+Create a canonical user and inspect the baseline access derived from role policy:
 
 ```bash
-python -m identity_lifecycle_lab import-users --file data/sample_users.json
-python -m identity_lifecycle_lab show-user --user-id u1001
-python -m identity_lifecycle_lab change-role --user-id u1001 --new-role platform_engineer --actor manager.approval
-python -m identity_lifecycle_lab sync-provider --provider okta --direction inbound
-python -m identity_lifecycle_lab show-sync-status
-python -m identity_lifecycle_lab verify-audit
+python3 -m descartes create-user \
+  --db-path state/review.db \
+  --user-id u2001 \
+  --name "Morgan Lee" \
+  --email "morgan.lee@example.com" \
+  --department Identity \
+  --role iam_analyst \
+  --manager "Taylor Morgan" \
+  --actor hr.workflow
+
+python3 -m descartes show-user --db-path state/review.db --user-id u2001
 ```
 
-Break-glass and lifecycle examples:
+Reviewer takeaway: canonical user state, baseline grants, effective access, and projection-related read models are generated from one control-plane mutation.
+
+Grant temporary emergency access and inspect the resulting user state:
 
 ```bash
-python -m identity_lifecycle_lab grant-break-glass \
-  --user-id u1002 \
+python3 -m descartes grant-break-glass \
+  --db-path state/review.db \
+  --user-id u2001 \
   --app github \
   --resource-type repository \
   --resource-id acme/platform-api \
   --permission manage \
   --hours 2 \
   --requested-by incident.commander \
-  --reason "P1 identity outage"
+  --reason "P1 identity outage" \
+  --actor incident.commander
 
-python -m identity_lifecycle_lab terminate-user \
-  --user-id u1003 \
+python3 -m descartes show-user --db-path state/review.db --user-id u2001
+```
+
+Reviewer takeaway: emergency elevation is tracked separately from baseline access and remains visible as a time-bound source of authority.
+
+Project the current state to a provider and inspect sync visibility:
+
+```bash
+python3 -m descartes sync-provider \
+  --db-path state/review.db \
+  --provider okta \
+  --direction outbound \
+  --actor sync.operator
+
+python3 -m descartes show-sync-status --db-path state/review.db
+python3 -m descartes show-user --db-path state/review.db --user-id u2001
+```
+
+Reviewer takeaway: Descartes keeps desired state, provider actions, projection bindings, and drift records inspectable even though provider processing still runs inline.
+
+Terminate the user, inspect the queued retry state, then reactivate and verify the evidence chain:
+
+```bash
+python3 -m descartes terminate-user \
+  --db-path state/review.db \
+  --user-id u2001 \
   --actor hr.workflow \
   --reason "employment ended"
 
-python -m identity_lifecycle_lab reactivate-user \
-  --user-id u1003 \
+python3 -m descartes show-user --db-path state/review.db --user-id u2001
+
+python3 -m descartes reactivate-user \
+  --db-path state/review.db \
+  --user-id u2001 \
   --actor hr.workflow \
   --reason "rehire approved"
+
+python3 -m descartes show-audit --db-path state/review.db --limit 20
+python3 -m descartes verify-audit --db-path state/review.db
 ```
 
-Validation:
+Reviewer takeaway: lifecycle changes can schedule retryable provider work, that retry state stays visible in the user view, and the audit chain still ties the full sequence together.
+
+If you prefer a browser view after running the walkthrough:
 
 ```bash
-.venv/bin/pytest
+descartes-web --db-path state/review.db --port 8000
 ```
 
-Interface references:
+Inspect `/users/u2001`, `/sync`, and `/audit`.
 
-- [`docs/api.md`](docs/api.md): `/api/v1` JSON API.
-- [`docs/interface-inventory.md`](docs/interface-inventory.md): CLI and server-rendered UI inventory.
-- [`docs/service-api.md`](docs/service-api.md): internal service surface used by every interface.
+The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh).
 
-## Tradeoffs and limitations
+## Repository Map
 
-- SQLite keeps the system deterministic and inspectable, but it is a single-node store and not a multi-operator production control plane.
-- Okta and Entra integrations are fake local connectors. They exercise lifecycle and reconciliation behavior without live provider credentials.
-- Outbound provider work is durable and retryable, but queue processing still runs inline during sync rather than in a separate worker.
+- `src/descartes/domain/`: immutable domain types, IAM configuration types, and access validation rules.
+- `src/descartes/application/`: lifecycle orchestration, reconciliation, comparison logic, and operator read models.
+- `src/descartes/infrastructure/`: SQLite persistence, YAML loading, fake provider adapters, and projection plumbing.
+- `config/`: application catalog, role baselines, break-glass policy, field authority, and provider seed data.
+- `docs/api.md`: versioned JSON API contract.
+- `docs/interface-inventory.md`: CLI and server-rendered UI inventory.
+- `docs/service-api.md`: internal application-service reference.
+
+## Deliberate Limits
+
+- SQLite is used as a single-node canonical store. This is not a distributed or multi-operator deployment target.
+- Okta and Entra connectors are fake local adapters. They are present to exercise reconciliation logic, not to represent live provider integration.
+- Provider work is durable and retryable, but queue processing still runs inline during sync instead of in a separate worker.
 - Break-glass expiry is operator-triggered through `expire-access`; there is no background scheduler.
-- Permission reconciliation is exact-match on the full scoped key. Permission hierarchy expansion is out of scope.
-- Provider projection currently targets group membership. It does not model the full administrative surface of each provider.
-- The web UI is local and unauthenticated by design. A real deployment would require authentication, authorization, TLS, and externalized secrets handling.
+- Provider projection currently targets group membership rather than the full administrative surface of each provider.
+- The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
 
-## Future work
+## Validation
 
-- Move provider action processing and expiry cleanup into separate background execution paths.
-- Add a migration workflow beyond startup schema updates if the persistence model grows further.
-- Add deployment-facing authentication and authorization only if the tool stops being local-only.
+Run the full test suite with:
+
+```bash
+pytest
+```

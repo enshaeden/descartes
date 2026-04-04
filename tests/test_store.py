@@ -2,7 +2,7 @@
 
 import sqlite3
 
-from identity_lifecycle_lab.bootstrap import build_service
+from descartes.bootstrap import build_service
 
 
 def test_schema_migration_preserves_legacy_flat_grants(config_dir, database_path):

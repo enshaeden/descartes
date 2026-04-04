@@ -1,4 +1,4 @@
-# Design Decisions
+# Architecture Decisions
 
 ## What this is
 
@@ -223,11 +223,11 @@ Security review:
 
 ## Usage
 
-Read this file first when reviewing system shape or evaluating whether a behavior is deliberate. Then use:
+Read this file after the README when reviewing system shape or evaluating whether a behavior is deliberate. Then use:
 
-1. [docs/service-api.md](/Users/justinsadow/src/descartes/docs/service-api.md) for the lifecycle and reconciliation surface.
-2. [docs/interface-inventory.md](/Users/justinsadow/src/descartes/docs/interface-inventory.md) for the operator-facing interfaces.
-3. [docs/api.md](/Users/justinsadow/src/descartes/docs/api.md) for the versioned JSON contract.
+1. [`docs/service-api.md`](../docs/service-api.md) for the lifecycle and reconciliation surface.
+2. [`docs/interface-inventory.md`](../docs/interface-inventory.md) for the operator-facing interfaces.
+3. [`docs/api.md`](../docs/api.md) for the versioned JSON contract.
 
 ## Tradeoffs and limitations
 

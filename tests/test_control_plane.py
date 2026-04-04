@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from identity_lifecycle_lab.domain.iam import (
+from descartes.domain.iam import (
     GroupMembership,
     GroupMemberType,
     GroupRecord,
@@ -250,7 +250,7 @@ def test_provider_action_outbox_retries_transient_failures(service, monkeypatch)
     def flaky_upsert(desired, *, correlation_id):
         attempts["count"] += 1
         if attempts["count"] == 1:
-            from identity_lifecycle_lab.domain.iam import ProviderOperationResult
+            from descartes.domain.iam import ProviderOperationResult
 
             return ProviderOperationResult(
                 provider_id=ProviderId.OKTA,

@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from identity_lifecycle_lab.domain.exceptions import DomainValidationError
-from identity_lifecycle_lab.domain.models import PermissionGrant
-from identity_lifecycle_lab.infrastructure.config_loader import load_catalog
+from descartes.domain.exceptions import DomainValidationError
+from descartes.domain.models import PermissionGrant
+from descartes.infrastructure.config_loader import load_catalog
 
 
 def test_role_baseline_is_loaded_from_yaml(config_dir):

@@ -12,7 +12,7 @@ This repository has multiple operator surfaces but one control-plane model. Cont
 
 The service layer is explicit by design.
 
-- `build_service(...)` in `src/identity_lifecycle_lab/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
+- `build_service(...)` in `src/descartes/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
 - Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action queue processing.

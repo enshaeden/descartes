@@ -12,8 +12,8 @@ This repository exposes more than one operator interface. Reviewers need an exac
 
 The inventory follows the implementation rather than presenting an aspirational interface model.
 
-- CLI commands are documented from `src/identity_lifecycle_lab/cli.py`.
-- HTML routes are documented from `src/identity_lifecycle_lab/web.py`.
+- CLI commands are documented from `src/descartes/cli.py`.
+- HTML routes are documented from `src/descartes/web.py`.
 - `/api/v1` is intentionally excluded from the route inventory here.
 - The CLI, UI, and JSON API all call the same `IdentityLifecycleService`.
 

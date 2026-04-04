@@ -3,9 +3,9 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "identity-lifecycle-lab"
+name = "descartes"
 version = "0.1.0"
-description = "Portfolio-ready identity lifecycle and access management simulation"
+description = "Identity lifecycle and reconciliation control-plane case study"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,8 +19,8 @@ dev = [
 ]
 
 [project.scripts]
-identity-lifecycle-lab = "identity_lifecycle_lab.cli:main"
-identity-lifecycle-lab-web = "identity_lifecycle_lab.web:main"
+descartes = "descartes.cli:main"
+descartes-web = "descartes.web:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -29,7 +29,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-identity_lifecycle_lab = ["templates/*.html", "static/*.css"]
+descartes = ["templates/*.html", "static/*.css", "static/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
