@@ -1,3 +1,4 @@
+config_version: 1
 roles:
   external_identity_only:
     description: Canonical identity imported from an external provider before an internal role is assigned.

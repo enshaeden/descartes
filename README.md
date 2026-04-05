@@ -47,6 +47,8 @@ python3 -m descartes init-db --db-path state/review.db
 
 `init-db` is now the explicit migration entry point. Fresh databases bootstrap to the latest schema automatically, but existing databases that are behind the current schema version must be migrated with `init-db` before starting the app, worker, or scheduler.
 
+The checked-in YAML files in `config/` now also declare `config_version: 1`. Runtime startup validates those versions and fails fast if a local config file is missing `config_version` or uses an unsupported value.
+
 After `pip install -e`, the `descartes`, `descartes-web`, and `descartes-worker` console scripts are also available. The walkthrough below keeps the invocation path explicit with `python3 -m ...`.
 
 Local operator access is now enabled by default for the web UI and `/api/v1` through `config/operator_auth.yaml`.
@@ -195,6 +197,8 @@ The web UI and `/api/v1` now use a minimal local-only Basic auth model.
 - Audit attribution for web and API mutations is bound to the authenticated username, not an arbitrary submitted actor string.
 
 Bootstrap configuration lives in `config/operator_auth.yaml`. To customize local accounts, replace the checked-in demo users with your own password hashes and roles.
+
+`operator_auth.yaml`, `apps.yaml`, `roles.yaml`, `policies.yaml`, and `iam.yaml` are now explicit versioned config files. If you maintain local overrides, preserve the top-level `config_version: 1` header so startup compatibility checks remain green.
 
 Example API call:
 

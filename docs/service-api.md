@@ -13,6 +13,7 @@ This repository has multiple operator surfaces but one control-plane model. Cont
 The service layer is explicit by design.
 
 - `build_service(...)` in `src/descartes/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
+- `build_service(...)` fails fast when the checked-in YAML policy or auth files are missing a supported `config_version`.
 - `build_service(...)` now also wires the default `ProviderActionRunner`, and the worker runtime uses that same seam for queued provider execution.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
@@ -150,6 +151,7 @@ Bootstrap:
 - Scheduler execution is intentionally small in this phase. It automates expiry and recurring sync, but it does not replace the separate worker runtime for queued outbound actions.
 - Real provider behavior is intentionally narrow in this phase. Only the Okta group membership reconciliation path can be live, and the rest of provider reads and mutations remain simulated.
 - Operator auth is intentionally minimal in this phase. It is local Basic auth backed by configuration, not SSO or federation.
+- Config compatibility is intentionally narrow in this phase. YAML files are version-checked at startup, but there is no config migration tool yet.
 - `/api/v1` intentionally exposes only part of this surface.
 
 ## Future work

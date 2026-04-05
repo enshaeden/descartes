@@ -5,22 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from descartes.domain.exceptions import ConfigurationError
+from descartes.infrastructure.config_versions import OPERATOR_AUTH_CONFIG_VERSION, read_versioned_yaml
 from descartes.interfaces.auth import LocalOperatorAccount, LocalOperatorAuthConfig
 
 
 def load_local_operator_auth_config(config_dir: Path) -> LocalOperatorAuthConfig:
     """Load local Basic auth users from operator_auth.yaml."""
     config_path = config_dir / "operator_auth.yaml"
-    try:
-        with config_path.open("r", encoding="utf-8") as handle:
-            loaded = yaml.safe_load(handle)
-    except FileNotFoundError as exc:
-        raise ConfigurationError(f"Missing operator auth configuration file: {config_path}") from exc
-    if not isinstance(loaded, dict):
-        raise ConfigurationError(f"Configuration file '{config_path}' must contain a top-level mapping.")
+    loaded = read_versioned_yaml(
+        config_path,
+        expected_version=OPERATOR_AUTH_CONFIG_VERSION,
+        missing_message=f"Missing operator auth configuration file: {config_path}",
+    )
 
     realm = _require_string(loaded.get("realm", "Descartes"))
     raw_users = loaded.get("users")

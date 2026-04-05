@@ -16,6 +16,7 @@ def test_load_local_operator_auth_config_reads_valid_accounts(tmp_path: Path) ->
     _write_operator_auth(
         tmp_path / "operator_auth.yaml",
         """
+config_version: 1
 realm: Test Realm
 users:
   - username: reader
@@ -47,6 +48,7 @@ def test_load_local_operator_auth_config_rejects_invalid_role(tmp_path: Path) ->
     _write_operator_auth(
         tmp_path / "operator_auth.yaml",
         """
+config_version: 1
 realm: Test Realm
 users:
   - username: reviewer
@@ -57,4 +59,39 @@ users:
     )
 
     with pytest.raises(ConfigurationError, match="may only include 'reader' and 'operator'"):
+        load_local_operator_auth_config(tmp_path)
+
+
+def test_load_local_operator_auth_config_rejects_missing_config_version(tmp_path: Path) -> None:
+    _write_operator_auth(
+        tmp_path / "operator_auth.yaml",
+        """
+realm: Test Realm
+users:
+  - username: reader
+    password_hash: hash-reader
+    roles:
+      - reader
+""".strip(),
+    )
+
+    with pytest.raises(ConfigurationError, match="must define integer config_version 1"):
+        load_local_operator_auth_config(tmp_path)
+
+
+def test_load_local_operator_auth_config_rejects_unsupported_config_version(tmp_path: Path) -> None:
+    _write_operator_auth(
+        tmp_path / "operator_auth.yaml",
+        """
+config_version: 2
+realm: Test Realm
+users:
+  - username: reader
+    password_hash: hash-reader
+    roles:
+      - reader
+""".strip(),
+    )
+
+    with pytest.raises(ConfigurationError, match="unsupported config_version 2"):
         load_local_operator_auth_config(tmp_path)

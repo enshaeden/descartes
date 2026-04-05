@@ -2,9 +2,12 @@
 
 from pathlib import Path
 
-from descartes.domain.exceptions import DomainValidationError
+import pytest
+
+from descartes.domain.exceptions import ConfigurationError, DomainValidationError
 from descartes.domain.models import PermissionGrant
 from descartes.infrastructure.config_loader import load_catalog
+from descartes.infrastructure.iam_config_loader import load_iam_config
 
 
 def test_role_baseline_is_loaded_from_yaml(config_dir):
@@ -122,6 +125,7 @@ def test_okta_application_validation_rejects_invalid_application_key(config_dir)
 def test_legacy_yaml_shapes_remain_supported(tmp_path: Path):
     (tmp_path / "apps.yaml").write_text(
         """
+config_version: 1
 applications:
   okta:
     display_name: Okta
@@ -134,6 +138,7 @@ applications:
     )
     (tmp_path / "roles.yaml").write_text(
         """
+config_version: 1
 roles:
   iam_analyst:
     description: Legacy flat role.
@@ -146,6 +151,7 @@ roles:
     )
     (tmp_path / "policies.yaml").write_text(
         """
+config_version: 1
 break_glass:
   max_duration_hours: 4
   allowed_entitlements:
@@ -160,3 +166,59 @@ break_glass:
 
     assert PermissionGrant(app_id="okta", permission="app_admin") in catalog.permissions_for_role("iam_analyst")
     catalog.validate_break_glass("okta", "super_admin", 2)
+
+
+def test_catalog_loader_rejects_missing_config_version(tmp_path: Path) -> None:
+    (tmp_path / "apps.yaml").write_text(
+        """
+applications:
+  okta:
+    display_name: Okta
+    supported_entitlements:
+      - app_admin
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "roles.yaml").write_text(
+        """
+config_version: 1
+roles:
+  iam_analyst:
+    description: Identity analyst.
+    baseline_access: []
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "policies.yaml").write_text(
+        """
+config_version: 1
+break_glass:
+  max_duration_hours: 4
+  allowed_permissions: []
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="must define integer config_version 1"):
+        load_catalog(tmp_path)
+
+
+def test_iam_loader_rejects_unsupported_config_version(tmp_path: Path) -> None:
+    (tmp_path / "iam.yaml").write_text(
+        """
+config_version: 99
+providers: {}
+field_authority: {}
+projection_rules: []
+inbound_group_mappings: []
+relation_grants: []
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigurationError, match="unsupported config_version 99"):
+        load_iam_config(tmp_path)

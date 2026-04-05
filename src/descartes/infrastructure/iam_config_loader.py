@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from descartes.domain.exceptions import ConfigurationError
 from descartes.domain.iam import (
     CONTROL_PLANE_SOURCE,
@@ -26,6 +24,7 @@ from descartes.domain.iam import (
 )
 from descartes.domain.models import PermissionGrant
 from descartes.domain.rbac import require_mapping
+from descartes.infrastructure.config_versions import IAM_CONFIG_VERSION, read_versioned_yaml
 
 
 DEFAULT_FIELD_AUTHORITY = {
@@ -141,16 +140,7 @@ def load_iam_config(config_dir: Path) -> IamConfig:
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    try:
-        with path.open("r", encoding="utf-8") as handle:
-            loaded = yaml.safe_load(handle)
-    except FileNotFoundError as exc:  # pragma: no cover - guarded by exists()
-        raise ConfigurationError(f"Missing configuration file: {path}") from exc
-    if loaded is None:
-        return {}
-    if not isinstance(loaded, dict):
-        raise ConfigurationError(f"Configuration file '{path}' must contain a top-level mapping.")
-    return loaded
+    return read_versioned_yaml(path, expected_version=IAM_CONFIG_VERSION)
 
 
 def _parse_provider_seed_data(

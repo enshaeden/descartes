@@ -55,6 +55,7 @@ CLI runtime notes:
 - `init-db` is the explicit CLI migration entrypoint for existing databases.
 - Fresh empty databases still bootstrap automatically when a runtime starts.
 - Existing databases behind the current schema version fail fast until `init-db` applies the pending migrations.
+- The YAML config files in `config/` now require a top-level `config_version: 1` header and fail fast on missing or unsupported versions.
 - Root and subcommands accept `--db-path` and `--config-dir`.
 - Commands print JSON to stdout.
 

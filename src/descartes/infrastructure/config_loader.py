@@ -5,8 +5,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from descartes.domain.exceptions import ConfigurationError
 from descartes.domain.models import PermissionGrant
 from descartes.domain.rbac import (
@@ -18,6 +16,7 @@ from descartes.domain.rbac import (
     ScopedResourceDefinition,
     require_mapping,
 )
+from descartes.infrastructure.config_versions import RBAC_CONFIG_VERSION, read_versioned_yaml
 
 
 def load_catalog(config_dir: Path) -> RbacCatalog:
@@ -86,14 +85,7 @@ def load_catalog(config_dir: Path) -> RbacCatalog:
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    try:
-        with path.open("r", encoding="utf-8") as handle:
-            loaded = yaml.safe_load(handle)
-    except FileNotFoundError as exc:
-        raise ConfigurationError(f"Missing configuration file: {path}") from exc
-    if not isinstance(loaded, dict):
-        raise ConfigurationError(f"Configuration file '{path}' must contain a top-level mapping.")
-    return loaded
+    return read_versioned_yaml(path, expected_version=RBAC_CONFIG_VERSION)
 
 
 def _parse_permission_model(app_mapping: dict[str, object], *, field_name: str) -> PermissionModel:

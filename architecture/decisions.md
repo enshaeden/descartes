@@ -92,6 +92,7 @@ Tradeoffs:
 
 - Incorrect configuration can still produce incorrect access behavior.
 - Configuration validation is intentionally narrower than a full policy compiler.
+- Phase 6 follow-on work adds explicit `config_version` checks for the local YAML files, but there is still no config migration workflow.
 
 ### Decision 5: Model access as scoped permissions instead of provider-specific entitlements
 

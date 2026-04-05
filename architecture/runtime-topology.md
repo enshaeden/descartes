@@ -93,6 +93,15 @@ This keeps rollout and rollback more intentional:
 - startup surfaces a compatibility error before request handling or background work begins
 - SQLite remains the only persistence engine in this phase
 
+## Config compatibility
+
+Descartes now applies the same fail-fast posture to the local YAML policy and auth files in `config/`.
+
+- `apps.yaml`, `roles.yaml`, `policies.yaml`, `iam.yaml`, and `operator_auth.yaml` each declare a top-level `config_version`
+- the current supported version is `1`
+- runtime startup rejects missing or unsupported config versions before the app, worker, or scheduler begins useful work
+- this is validation only in the current phase; there is still no config migration tool
+
 ## Phase alignment
 
 ### Phase 1

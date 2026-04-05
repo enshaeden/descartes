@@ -1,3 +1,4 @@
+config_version: 1
 break_glass:
   max_duration_hours: 8
   allowed_permissions:
