@@ -2,8 +2,12 @@
 
 import sqlite3
 
-from descartes.bootstrap import build_service
+import pytest
+
+from descartes.bootstrap import build_service, migrate_database
+from descartes.domain.exceptions import ConfigurationError
 from descartes.domain.iam import ProviderId
+from descartes.infrastructure.schema import LATEST_SCHEMA_VERSION
 
 
 def test_schema_migration_preserves_legacy_flat_grants(config_dir, database_path):
@@ -75,12 +79,18 @@ def test_schema_migration_preserves_legacy_flat_grants(config_dir, database_path
     connection.commit()
     connection.close()
 
+    with pytest.raises(ConfigurationError, match="Run `descartes init-db --db-path"):
+        build_service(config_dir=config_dir, database_path=database_path)
+
+    migration_result = migrate_database(database_path=database_path)
     service = build_service(config_dir=config_dir, database_path=database_path)
     state = service.get_user_state("u7001")
     columns = {
         row["name"] for row in service.store.connection.execute("PRAGMA table_info(provisioned_access)").fetchall()
     }
 
+    assert migration_result.previous_version == 0
+    assert migration_result.current_version == LATEST_SCHEMA_VERSION
     assert "permission" in columns
     assert "entitlement" not in columns
     assert state["active_grants"] == [
@@ -120,7 +130,9 @@ def test_schema_initialization_adds_canonical_iam_tables(config_dir, database_pa
         "drift_records",
         "provider_projection_bindings",
         "provider_action_outbox",
+        "schema_migrations",
     }.issubset(tables)
+    assert service.store.schema_status().current_version == LATEST_SCHEMA_VERSION
 
 
 def test_store_lookup_methods_return_provider_actions_and_drift_records(config_dir, database_path):
@@ -153,3 +165,29 @@ def test_store_lookup_methods_return_provider_actions_and_drift_records(config_d
     assert service.store.get_provider_action_by_id(actions[0].action_id) == actions[0]
     assert drift_records
     assert drift_records[0] is not None
+
+
+def test_runtime_compatibility_rejects_future_schema_version(config_dir, database_path):
+    connection = sqlite3.connect(database_path)
+    connection.row_factory = sqlite3.Row
+    connection.execute(
+        """
+        CREATE TABLE schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO schema_migrations (version, name, applied_at)
+        VALUES (?, ?, ?)
+        """,
+        (LATEST_SCHEMA_VERSION + 1, "future_schema", "2026-04-04T00:00:00+00:00"),
+    )
+    connection.commit()
+    connection.close()
+
+    with pytest.raises(ConfigurationError, match="newer than this Descartes build supports"):
+        build_service(config_dir=config_dir, database_path=database_path)

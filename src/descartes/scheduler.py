@@ -10,8 +10,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from descartes.bootstrap import build_service
+from descartes.domain.exceptions import IdentityLifecycleError
 from descartes.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
 from descartes.logging_utils import configure_logging, log_structured
+from descartes.runtime import RuntimeRole
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,19 +33,23 @@ def main(argv: list[str] | None = None) -> int:
     project_root = Path(__file__).resolve().parents[2]
     config_dir = args.config_dir or project_root / "config"
     database_path = args.db_path or DEFAULT_DB_PATH
-    service = build_service(config_dir=config_dir, database_path=database_path)
-
-    if args.once:
-        payload = service.run_scheduler_cycle(
-            actor=args.actor,
-            scheduler_id=args.scheduler_id,
-        )
-        print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0 if payload["status"] == "success" else 1
-
-    next_expire_at: datetime | None = None
-    next_sync_at: datetime | None = None
     try:
+        service = build_service(
+            config_dir=config_dir,
+            database_path=database_path,
+            runtime_role=RuntimeRole.SCHEDULER,
+            schema_mode="require_current",
+        )
+        if args.once:
+            payload = service.run_scheduler_cycle(
+                actor=args.actor,
+                scheduler_id=args.scheduler_id,
+            )
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0 if payload["status"] == "success" else 1
+
+        next_expire_at: datetime | None = None
+        next_sync_at: datetime | None = None
         while True:
             now = datetime.now(timezone.utc).replace(microsecond=0)
             run_expire_access = next_expire_at is None or now >= next_expire_at
@@ -73,6 +79,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         logger.info("scheduler interrupted")
         return 0
+    except IdentityLifecycleError as exc:
+        logger.error(str(exc))
+        return 1
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -1,6 +1,7 @@
 """CLI regression tests."""
 
 import argparse
+import sqlite3
 from pathlib import Path
 
 from descartes.cli import build_parser, main
@@ -24,6 +25,32 @@ def test_cli_supports_sync_status_and_provider_sync(tmp_path: Path):
     assert main(
         ["sync-provider", "--provider", "okta", "--direction", "inbound", "--db-path", str(database_path)]
     ) == 0
+
+
+def test_cli_requires_explicit_migration_for_existing_legacy_database(tmp_path: Path):
+    database_path = tmp_path / "legacy-cli.db"
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        """
+        CREATE TABLE users (
+            user_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            department TEXT NOT NULL,
+            role TEXT NOT NULL,
+            manager TEXT NOT NULL,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            terminated_at TEXT
+        )
+        """
+    )
+    connection.commit()
+    connection.close()
+
+    assert main(["show-sync-status", "--db-path", str(database_path)]) == 1
+    assert main(["init-db", "--db-path", str(database_path)]) == 0
+    assert main(["show-sync-status", "--db-path", str(database_path)]) == 0
 
 
 def test_cli_help_describes_current_config_directory_contents():

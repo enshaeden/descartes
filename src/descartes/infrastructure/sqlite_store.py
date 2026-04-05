@@ -40,8 +40,8 @@ from descartes.domain.models import (
     UserRecord,
     UserStatus,
 )
-from descartes.infrastructure.schema import SqliteSchemaManager
-from descartes.runtime import WorkerRunStatus, WorkerStateRecord
+from descartes.infrastructure.schema import SchemaMigrationResult, SchemaStatus, SqliteSchemaManager
+from descartes.runtime import RuntimeRole, WorkerRunStatus, WorkerStateRecord
 
 
 def _serialize_timestamp(value: datetime | None) -> str | None:
@@ -88,8 +88,28 @@ class SqliteStateStore:
         return connection
 
     def initialize_schema(self) -> None:
-        """Create or upgrade the database schema."""
+        """Apply pending migrations through the formal schema workflow."""
         SqliteSchemaManager(self.connection).initialize()
+
+    def migrate_schema(self) -> SchemaMigrationResult:
+        """Apply pending migrations and return the resulting version metadata."""
+        return SqliteSchemaManager(self.connection).migrate()
+
+    def ensure_schema_compatible(
+        self,
+        *,
+        runtime_role: RuntimeRole,
+        auto_initialize_empty: bool = True,
+    ) -> SchemaStatus:
+        """Validate that the database schema is compatible with the target runtime role."""
+        return SqliteSchemaManager(self.connection).ensure_runtime_compatible(
+            runtime_role=runtime_role,
+            auto_initialize_empty=auto_initialize_empty,
+        )
+
+    def schema_status(self) -> SchemaStatus:
+        """Return the current schema status."""
+        return SqliteSchemaManager(self.connection).inspect()
 
     @contextmanager
     def transaction(self) -> Iterator[None]:

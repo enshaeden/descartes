@@ -52,7 +52,9 @@ Boundary notes:
 
 CLI runtime notes:
 
-- Service bootstrap initializes the SQLite schema before command handling.
+- `init-db` is the explicit CLI migration entrypoint for existing databases.
+- Fresh empty databases still bootstrap automatically when a runtime starts.
+- Existing databases behind the current schema version fail fast until `init-db` applies the pending migrations.
 - Root and subcommands accept `--db-path` and `--config-dir`.
 - Commands print JSON to stdout.
 
@@ -68,7 +70,7 @@ Background runtime note:
 
 | Command | Purpose | Key inputs | Output shape | Related service methods |
 | --- | --- | --- | --- | --- |
-| `init-db` | Initialize or migrate the SQLite schema during service bootstrap. | `--db-path`, `--config-dir` | `{"status": "initialized", "db_path": "..."}` | `build_service(...)`, `IdentityLifecycleService.initialize()` |
+| `init-db` | Apply pending SQLite schema migrations and record the resulting schema version. | `--db-path`, `--config-dir` | `{"status": "migrated", "previous_version": ..., "current_version": ..., "latest_version": ..., "applied_migrations": [...], "db_path": "..."}` | `migrate_database(...)` |
 | `create-user` | Create an active canonical user and apply baseline access. | `--db-path`, `--config-dir`, `--user-id`, `--name`, `--email`, `--department`, `--role`, `--manager`, `--actor` | Full user-state payload | `create_user` |
 | `import-users` | Import a JSON array of users. | `--db-path`, `--config-dir`, `--file`, `--actor` | `{"imported_users": [...]}` | `_import_users`, `create_user` |
 | `change-role` | Change a user's role and reconcile baseline access. | `--db-path`, `--config-dir`, `--user-id`, `--new-role`, `--actor` | Full user-state payload | `change_role` |

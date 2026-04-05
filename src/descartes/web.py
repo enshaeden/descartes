@@ -21,6 +21,7 @@ from descartes.interfaces.auth import (
     PrincipalResolver,
 )
 from descartes.logging_utils import configure_logging, log_structured
+from descartes.runtime import RuntimeRole
 
 
 def create_app(
@@ -44,7 +45,12 @@ def create_app(
     project_root = Path(__file__).resolve().parents[2]
     resolved_config_dir = config_dir or project_root / "config"
     resolved_database_path = database_path or DEFAULT_DB_PATH
-    service = build_service(config_dir=resolved_config_dir, database_path=resolved_database_path)
+    service = build_service(
+        config_dir=resolved_config_dir,
+        database_path=resolved_database_path,
+        runtime_role=RuntimeRole.APP,
+        schema_mode="require_current",
+    )
     app.extensions["identity_lifecycle_service"] = service
     app.extensions["operator_principal_resolver"] = principal_resolver or LocalBasicPrincipalResolver(
         load_local_operator_auth_config(resolved_config_dir)

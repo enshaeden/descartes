@@ -3,20 +3,45 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from descartes.application.provider_actions import InlineProviderActionRunner
 from descartes.application.service import IdentityLifecycleService
 from descartes.infrastructure.config_loader import load_catalog
 from descartes.infrastructure.connectors import build_connectors
 from descartes.infrastructure.iam_config_loader import load_iam_config
+from descartes.infrastructure.schema import SchemaMigrationResult
 from descartes.infrastructure.sqlite_store import MockSaasProvisioner, SqliteStateStore
+from descartes.runtime import RuntimeRole
 
 
-def build_service(*, config_dir: Path, database_path: Path) -> IdentityLifecycleService:
+SchemaMode = Literal["require_current", "migrate"]
+
+
+def migrate_database(*, database_path: Path) -> SchemaMigrationResult:
+    """Apply pending migrations without loading the full application service."""
+    store = SqliteStateStore(database_path)
+    try:
+        return store.migrate_schema()
+    finally:
+        store.close_current_connection()
+
+
+def build_service(
+    *,
+    config_dir: Path,
+    database_path: Path,
+    runtime_role: RuntimeRole = RuntimeRole.APP,
+    schema_mode: SchemaMode = "require_current",
+) -> IdentityLifecycleService:
     """Wire the catalog, store, provisioner, and application service."""
     catalog = load_catalog(config_dir)
     iam_config = load_iam_config(config_dir)
     store = SqliteStateStore(database_path)
+    if schema_mode == "migrate":
+        store.migrate_schema()
+    else:
+        store.ensure_schema_compatible(runtime_role=runtime_role, auto_initialize_empty=True)
     provisioner = MockSaasProvisioner(store)
     connectors = build_connectors(iam_config)
     service = IdentityLifecycleService(
@@ -34,5 +59,4 @@ def build_service(*, config_dir: Path, database_path: Path) -> IdentityLifecycle
             max_attempts=service.MAX_PROVIDER_ACTION_ATTEMPTS,
         )
     )
-    service.initialize()
     return service

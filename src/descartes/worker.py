@@ -12,6 +12,7 @@ from descartes.bootstrap import build_service
 from descartes.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
 from descartes.domain.exceptions import IdentityLifecycleError
 from descartes.logging_utils import configure_logging, log_structured
+from descartes.runtime import RuntimeRole
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -24,22 +25,22 @@ def main(argv: list[str] | None = None) -> int:
     project_root = Path(__file__).resolve().parents[2]
     config_dir = args.config_dir or project_root / "config"
     database_path = args.db_path or DEFAULT_DB_PATH
-    service = build_service(config_dir=config_dir, database_path=database_path)
-
-    if args.once:
-        try:
+    try:
+        service = build_service(
+            config_dir=config_dir,
+            database_path=database_path,
+            runtime_role=RuntimeRole.WORKER,
+            schema_mode="require_current",
+        )
+        if args.once:
             payload = service.run_worker_cycle(
                 provider_id=args.provider,
                 actor=args.actor,
                 worker_id=args.worker_id,
             )
-        except IdentityLifecycleError as exc:
-            logger.error(str(exc))
-            return 1
-        print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0
 
-    try:
         while True:
             payload = service.run_worker_cycle(
                 provider_id=args.provider,

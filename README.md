@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 5 of the next-stage roadmap adds narrow operator remediation flows on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, the web UI plus `/api/v1` require authenticated local operator accounts, and operators can now retry or quarantine failed provider actions and acknowledge open drift with audited intent.
+Phase 6 of the next-stage roadmap formalizes schema migrations and the local multi-process runtime shape. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, the web UI plus `/api/v1` require authenticated local operator accounts, operators can retry or quarantine failed provider actions and acknowledge open drift, and runtime startup now checks schema compatibility instead of silently upgrading an existing database.
 
 ## What Problem It Models
 
@@ -44,6 +44,8 @@ source .venv/bin/activate
 python3 -m pip install -e ".[dev]"
 python3 -m descartes init-db --db-path state/review.db
 ```
+
+`init-db` is now the explicit migration entry point. Fresh databases bootstrap to the latest schema automatically, but existing databases that are behind the current schema version must be migrated with `init-db` before starting the app, worker, or scheduler.
 
 After `pip install -e`, the `descartes`, `descartes-web`, and `descartes-worker` console scripts are also available. The walkthrough below keeps the invocation path explicit with `python3 -m ...`.
 
@@ -159,6 +161,23 @@ python3 -m descartes.scheduler \
 
 Reviewer takeaway: scheduled maintenance now runs through the same application service and shows up in existing audit and sync surfaces. The scheduler does not replace the separate worker runtime; outbound queued actions still require the worker to execute them.
 
+## Runtime Modes
+
+Descartes now has an explicit local runtime topology:
+
+- app: `descartes-web --db-path state/review.db --port 8000`
+- worker: `python3 -m descartes.worker --db-path state/review.db --actor worker.runtime`
+- scheduler: `python3 -m descartes.scheduler --db-path state/review.db --actor scheduler.runtime`
+
+Typical local review flow:
+
+1. Run `python3 -m descartes init-db --db-path state/review.db` whenever you create a new database or pull a schema change.
+2. Start the app runtime for UI and `/api/v1`.
+3. Start the worker runtime if you want queued outbound provider actions to execute.
+4. Start the scheduler runtime if you want automated expiry and recurring reconciliation.
+
+The worker and scheduler remain optional for static inspection, but they are now first-class documented runtimes rather than implied background behavior.
+
 To exercise the Phase 5 remediation surfaces after creating drift or a failed provider action, open `/sync` and use the remediation panels to:
 
 - retry a failed or retry-scheduled provider action with an audited reason
@@ -241,6 +260,7 @@ What this mode is not:
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API now use local Basic auth with checked-in demo accounts. This is intentionally limited local operator auth, not enterprise SSO, federation, or production-grade secret management.
 - Operator remediation is intentionally narrow: retry or quarantine failed provider actions and acknowledge open drift. The product does not yet attempt full auto-remediation, incident management, or broader suppression workflows.
+- Existing databases behind the current schema version must now be migrated explicitly with `init-db`. Fresh empty databases still bootstrap automatically so local review stays simple.
 - The worker and scheduler are still separate local runtimes. The scheduler does not execute queued outbound provider actions itself, and there is still no external queue, multi-worker coordination layer, or HA runtime model.
 - Real integration mode currently uses an Okta API token from the environment and intentionally leaves all non-membership provider behavior in fake or local-review mode.
 

@@ -7,9 +7,10 @@ import json
 import logging
 from pathlib import Path
 
-from descartes.bootstrap import build_service
+from descartes.bootstrap import build_service, migrate_database
 from descartes.domain.exceptions import IdentityLifecycleError
 from descartes.logging_utils import configure_logging
+from descartes.runtime import RuntimeRole
 
 
 DEFAULT_DB_PATH = Path("state/descartes.db")
@@ -29,76 +30,82 @@ def main(argv: list[str] | None = None) -> int:
     project_root = Path(__file__).resolve().parents[2]
     config_dir = args.config_dir or project_root / "config"
     database_path = args.db_path or DEFAULT_DB_PATH
-    service = build_service(config_dir=config_dir, database_path=database_path)
 
     try:
         if args.command == "init-db":
-            payload = {"status": "initialized", "db_path": str(database_path)}
-        elif args.command == "create-user":
-            payload = service.create_user(
-                user_id=args.user_id,
-                name=args.name,
-                email=args.email,
-                department=args.department,
-                role=args.role,
-                manager=args.manager,
-                actor=args.actor,
-            )
-        elif args.command == "import-users":
-            payload = _import_users(service=service, file_path=args.file, actor=args.actor)
-        elif args.command == "change-role":
-            payload = service.change_role(
-                user_id=args.user_id,
-                new_role=args.new_role,
-                actor=args.actor,
-            )
-        elif args.command == "terminate-user":
-            payload = service.terminate_user(
-                user_id=args.user_id,
-                actor=args.actor,
-                reason=args.reason,
-            )
-        elif args.command == "reactivate-user":
-            payload = service.reactivate_user(
-                user_id=args.user_id,
-                actor=args.actor,
-                reason=args.reason,
-            )
-        elif args.command == "grant-break-glass":
-            payload = service.grant_break_glass(
-                user_id=args.user_id,
-                app_id=args.app,
-                duration_hours=args.hours,
-                requested_by=args.requested_by,
-                reason=args.reason,
-                permission=args.permission,
-                resource_type=args.resource_type,
-                resource_id=args.resource_id,
-                entitlement=args.entitlement,
-                actor=args.actor,
-            )
-        elif args.command == "expire-access":
-            payload = service.expire_access(actor=args.actor)
-        elif args.command == "show-user":
-            payload = service.get_user_state(args.user_id)
-        elif args.command == "list-users":
-            payload = {"users": service.list_users()}
-        elif args.command == "sync-provider":
-            payload = service.sync_provider(
-                provider_id=args.provider,
-                direction=args.direction,
-                actor=args.actor,
-            )
-        elif args.command == "sync-all-providers":
-            payload = service.sync_all_providers(actor=args.actor)
-        elif args.command == "show-sync-status":
-            payload = service.list_sync_status()
-        elif args.command == "show-audit":
-            payload = {"events": service.show_audit(limit=args.limit)}
-        elif args.command == "verify-audit":
-            payload = service.verify_audit()
+            payload = migrate_database(database_path=database_path).to_dict() | {"db_path": str(database_path)}
         else:
-            raise IdentityLifecycleError(f"Unsupported command '{args.command}'.")
+            service = build_service(
+                config_dir=config_dir,
+                database_path=database_path,
+                runtime_role=RuntimeRole.APP,
+                schema_mode="require_current",
+            )
+            if args.command == "create-user":
+                payload = service.create_user(
+                    user_id=args.user_id,
+                    name=args.name,
+                    email=args.email,
+                    department=args.department,
+                    role=args.role,
+                    manager=args.manager,
+                    actor=args.actor,
+                )
+            elif args.command == "import-users":
+                payload = _import_users(service=service, file_path=args.file, actor=args.actor)
+            elif args.command == "change-role":
+                payload = service.change_role(
+                    user_id=args.user_id,
+                    new_role=args.new_role,
+                    actor=args.actor,
+                )
+            elif args.command == "terminate-user":
+                payload = service.terminate_user(
+                    user_id=args.user_id,
+                    actor=args.actor,
+                    reason=args.reason,
+                )
+            elif args.command == "reactivate-user":
+                payload = service.reactivate_user(
+                    user_id=args.user_id,
+                    actor=args.actor,
+                    reason=args.reason,
+                )
+            elif args.command == "grant-break-glass":
+                payload = service.grant_break_glass(
+                    user_id=args.user_id,
+                    app_id=args.app,
+                    duration_hours=args.hours,
+                    requested_by=args.requested_by,
+                    reason=args.reason,
+                    permission=args.permission,
+                    resource_type=args.resource_type,
+                    resource_id=args.resource_id,
+                    entitlement=args.entitlement,
+                    actor=args.actor,
+                )
+            elif args.command == "expire-access":
+                payload = service.expire_access(actor=args.actor)
+            elif args.command == "show-user":
+                payload = service.get_user_state(args.user_id)
+            elif args.command == "list-users":
+                payload = {"users": service.list_users()}
+            elif args.command == "sync-provider":
+                payload = service.sync_provider(
+                    provider_id=args.provider,
+                    direction=args.direction,
+                    actor=args.actor,
+                )
+            elif args.command == "sync-all-providers":
+                payload = service.sync_all_providers(actor=args.actor)
+            elif args.command == "show-sync-status":
+                payload = service.list_sync_status()
+            elif args.command == "show-audit":
+                payload = {"events": service.show_audit(limit=args.limit)}
+            elif args.command == "verify-audit":
+                payload = service.verify_audit()
+            else:
+                raise IdentityLifecycleError(f"Unsupported command '{args.command}'.")
     except IdentityLifecycleError as exc:
         logger.error(str(exc))
         return 1
@@ -118,7 +125,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    subparsers.add_parser("init-db", parents=[common], help="Initialize the SQLite schema.")
+    subparsers.add_parser(
+        "init-db",
+        parents=[common],
+        help="Apply pending SQLite schema migrations.",
+    )
 
     create_user = subparsers.add_parser(
         "create-user",

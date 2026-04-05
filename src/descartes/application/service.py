@@ -88,7 +88,7 @@ class IdentityLifecycleService:
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def initialize(self) -> None:
-        """Ensure the backing store schema exists."""
+        """Apply pending schema migrations through the backing store."""
         self.store.initialize_schema()
 
     def _set_provider_action_runner(self, runner: ProviderActionRunner) -> None:

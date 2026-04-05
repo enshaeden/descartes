@@ -238,11 +238,10 @@ Read this file after the README when reviewing system shape or evaluating whethe
 - Phase 2 adds a small internal scheduler runtime for expiry and recurring reconciliation, but it is still a single-process local loop rather than a distributed scheduler.
 - Phase 4 adds local Basic auth with static configured users and roles, but it is not an enterprise identity integration.
 - Phase 5 adds explicit operator remediation for failed provider actions and open drift, but it is intentionally limited to retry, quarantine, and acknowledgement rather than broader incident-management workflows.
-- There is no standalone migration framework beyond the current schema initialization path.
+- Phase 6 adds explicit schema version tracking and startup compatibility checks, but the workflow still stays intentionally SQLite-local and single-node.
 - Projection currently targets group membership only.
 - The local runtime avoids external credentials and services, which keeps behavior deterministic but narrows deployment realism.
 
 ## Future work
 
-- Introduce a more formal migration workflow now that schema initialization is separated from the main store implementation.
 - Broaden live provider support only when a concrete provider use case justifies additional complexity beyond the current Okta group-membership surface.
