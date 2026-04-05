@@ -412,6 +412,51 @@ def create_api_blueprint() -> Blueprint:
         )
         return result, 200
 
+    @api.post("/provider-actions/<int:action_id>/retry")
+    def retry_provider_action(action_id: int):
+        payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
+        result = _service().retry_provider_action(
+            action_id=action_id,
+            actor=principal.actor,
+            reason=_required_string(payload, "reason"),
+        )
+        return {"remediation": "retry_requested", "provider_action": result}, 200
+
+    @api.post("/provider-actions/<int:action_id>/quarantine")
+    def quarantine_provider_action(action_id: int):
+        payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
+        result = _service().quarantine_provider_action(
+            action_id=action_id,
+            actor=principal.actor,
+            reason=_required_string(payload, "reason"),
+        )
+        return {"remediation": "quarantined", "provider_action": result}, 200
+
+    @api.post("/drift/<path:drift_id>/acknowledge")
+    def acknowledge_drift(drift_id: str):
+        payload = _json_object()
+        principal = _request_principal(
+            surface="api.v1",
+            requested_actor=_string_field(payload, "actor", default=None),
+            default_actor="api.v1",
+        )
+        result = _service().acknowledge_drift(
+            drift_id=drift_id,
+            actor=principal.actor,
+            reason=_required_string(payload, "reason"),
+        )
+        return {"remediation": "acknowledged", "drift_record": result}, 200
+
     @api.get("/audit")
     def list_audit_events():
         limit = _query_int("limit", default=50, minimum=1, maximum=200)

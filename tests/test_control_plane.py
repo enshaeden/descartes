@@ -370,3 +370,147 @@ def test_worker_cycle_records_worker_state_and_prevents_duplicate_reprocessing(s
     assert worker_state["status"] == "success"
     assert worker_state["run_id"] == second_run["run_id"]
     assert any(action.status.value == "succeeded" for action in user_actions)
+
+
+def test_operator_can_retry_failed_provider_action_with_audit(service, monkeypatch):
+    connector = service.connectors[ProviderId.OKTA]
+
+    def terminal_failure(desired, *, correlation_id):
+        from descartes.domain.iam import ProviderOperationResult
+
+        return ProviderOperationResult(
+            provider_id=ProviderId.OKTA,
+            action="user_upsert",
+            success=False,
+            external_id=desired.external_id,
+            correlation_id=correlation_id,
+            error="terminal remediation test failure",
+            retryable=False,
+        )
+
+    monkeypatch.setattr(connector, "upsert_user", terminal_failure)
+    service.create_user(
+        user_id="u8403",
+        name="Retry Remediation User",
+        email="retry.remediation.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    failed_action = next(
+        action
+        for action in service.store.list_provider_actions(provider_id=ProviderId.OKTA, subject_id="u8403")
+        if action.action_type.value == "upsert_user"
+    )
+    assert failed_action.status.value == "failed"
+
+    monkeypatch.undo()
+    retried = service.retry_provider_action(
+        action_id=failed_action.action_id or 0,
+        actor="operator.test",
+        reason="Provider issue resolved; retry now.",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+
+    refreshed_action = service.store.get_provider_action_by_id(failed_action.action_id)
+    audit_events = service.show_audit(
+        limit=20,
+        event_type="PROVIDER_ACTION_RETRY_REQUESTED",
+        subject_id="u8403",
+    )
+
+    assert retried["status"] == "pending"
+    assert refreshed_action is not None
+    assert refreshed_action.status.value == "succeeded"
+    assert any(event["actor"] == "operator.test" for event in audit_events)
+
+
+def test_operator_can_quarantine_failed_provider_action(service, monkeypatch):
+    connector = service.connectors[ProviderId.OKTA]
+
+    def terminal_failure(desired, *, correlation_id):
+        from descartes.domain.iam import ProviderOperationResult
+
+        return ProviderOperationResult(
+            provider_id=ProviderId.OKTA,
+            action="user_upsert",
+            success=False,
+            external_id=desired.external_id,
+            correlation_id=correlation_id,
+            error="persistent provider failure",
+            retryable=False,
+        )
+
+    monkeypatch.setattr(connector, "upsert_user", terminal_failure)
+    service.create_user(
+        user_id="u8404",
+        name="Quarantine User",
+        email="quarantine.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    failed_action = next(
+        action
+        for action in service.store.list_provider_actions(provider_id=ProviderId.OKTA, subject_id="u8404")
+        if action.action_type.value == "upsert_user"
+    )
+
+    quarantined = service.quarantine_provider_action(
+        action_id=failed_action.action_id or 0,
+        actor="operator.test",
+        reason="Waiting for provider-side cleanup.",
+    )
+    audit_events = service.show_audit(
+        limit=20,
+        event_type="PROVIDER_ACTION_QUARANTINED",
+        subject_id="u8404",
+    )
+
+    assert quarantined["status"] == "failed"
+    assert quarantined["next_attempt_at"] is None
+    assert "Waiting for provider-side cleanup." in (quarantined["last_error"] or "")
+    assert any(event["actor"] == "operator.test" for event in audit_events)
+
+
+def test_operator_can_acknowledge_drift_with_reason(service):
+    service.create_user(
+        user_id="u8405",
+        name="Drift Acknowledge User",
+        email="drift.ack.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    okta_connector = service.connectors[ProviderId.OKTA]
+    okta_connector.reconcile_group_memberships(
+        group_external_id="okta-g-role-iam-analyst",
+        desired_member_external_ids=set(),
+        correlation_id="tamper",
+    )
+    service.sync_provider(provider_id="okta", direction="inbound", actor="test.sync")
+
+    state = service.get_user_state("u8405")
+    drift_id = state["drift_records"][0]["drift_id"]
+    acknowledged = service.acknowledge_drift(
+        drift_id=drift_id,
+        actor="operator.test",
+        reason="Accepted during incident review.",
+    )
+    refreshed_state = service.get_user_state("u8405")
+    audit_events = service.show_audit(
+        limit=20,
+        event_type="DRIFT_RECORD_ACKNOWLEDGED",
+        subject_id="okta-g-role-iam-analyst",
+    )
+
+    assert acknowledged["status"] == "resolved"
+    assert "Accepted during incident review." in (acknowledged["resolution_note"] or "")
+    assert any(drift["status"] == "resolved" for drift in refreshed_state["drift_records"])
+    assert any(event["actor"] == "operator.test" for event in audit_events)

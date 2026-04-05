@@ -53,6 +53,7 @@ Typical status mapping:
 - Canonical resource listing and metadata updates.
 - Comparison workflows.
 - Provider sync status and sync triggers.
+- Narrow remediation flows for failed provider actions and open drift.
 - Audit reads and audit verification.
 
 ## Architecture
@@ -180,6 +181,20 @@ Notes:
 - Provider sync accepts `direction` values `inbound`, `outbound`, or `both`.
 - `sync/all` uses the same service behavior as repeated single-provider sync calls.
 
+### Remediation
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/provider-actions/{action_id}/retry` | Re-queue a failed or retry-scheduled provider action with a required reason. |
+| `POST` | `/api/v1/provider-actions/{action_id}/quarantine` | Stop retrying a failed or retry-scheduled provider action with a required reason. |
+| `POST` | `/api/v1/drift/{drift_id}/acknowledge` | Resolve an open drift record with an acknowledgement reason. |
+
+Notes:
+
+- Remediation routes are intentionally small and auditable.
+- Provider-action remediation returns the updated durable outbox record.
+- Drift acknowledgement returns the updated drift record with its resolution note.
+
 ### Audit
 
 | Method | Path | Purpose |
@@ -189,7 +204,7 @@ Notes:
 
 Programmatic scope versus UI-only behavior:
 
-- Exposed under `/api/v1`: users, groups, permission grants, resources, compare, sync, and audit.
+- Exposed under `/api/v1`: users, groups, permission grants, resources, compare, sync, remediation, and audit.
 - Still UI-only: break-glass grant creation, break-glass expiry processing, and org-unit create or edit flows.
 
 The machine-readable specification is in [`openapi.yaml`](./openapi.yaml).
@@ -197,6 +212,7 @@ The machine-readable specification is in [`openapi.yaml`](./openapi.yaml).
 ## Tradeoffs and limitations
 
 - API auth is intentionally local-only Basic auth with static role assignment from configuration.
+- Remediation is intentionally limited to retry or quarantine for failed provider actions and acknowledgement for open drift.
 - Pagination uses the current page and per-page service model rather than cursor-based iteration.
 - There is no single-resource read route for canonical resources.
 - The API intentionally reflects the implemented control plane instead of describing broader workflows that do not exist in the service layer.

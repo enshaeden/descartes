@@ -27,7 +27,7 @@ Interface categories:
 
 - Local lifecycle and sync workflows through the CLI.
 - Search-first operator pages for users, groups, permissions, compare, sync, and audit.
-- Explicit UI mutation routes for lifecycle, manual grants, break-glass, and membership edits.
+- Explicit UI mutation routes for lifecycle, manual grants, break-glass, membership edits, and narrow remediation.
 - Minimal unversioned health probing through `/healthz`.
 
 ## Architecture
@@ -152,6 +152,9 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 | `GET` | `/sync` | Render the sync console with connector health, reconciliation controls, backlog, and drift. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_sync_status` |
 | `POST` | `/sync/provider` | Run sync for one provider and direction. | Form fields: `_csrf_token`, `provider`, `direction`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_provider` |
 | `POST` | `/sync/all` | Run sync for all providers. | Form fields: `_csrf_token`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI mutation route. | `sync_all_providers` |
+| `POST` | `/provider-actions/retry` | Re-queue a failed or retry-scheduled provider action with an operator reason. | Form fields: `_csrf_token`, `action_id`, `reason`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI remediation route. | `retry_provider_action` |
+| `POST` | `/provider-actions/quarantine` | Stop retrying a failed or retry-scheduled provider action until an operator explicitly requeues it again. | Form fields: `_csrf_token`, `action_id`, `reason`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI remediation route. | `quarantine_provider_action` |
+| `POST` | `/drift/acknowledge` | Resolve an open drift record with an acknowledgement reason. | Form fields: `_csrf_token`, `drift_id`, `reason`, `actor`, `return_to`. | Redirect to `return_to` or `/sync`. | Yes. | Browser/UI only. | Internal UI remediation route. | `acknowledge_drift` |
 
 ### Audit routes
 
@@ -176,6 +179,7 @@ CSRF, redirects, and errors:
 
 - The CLI is the only supported scripted interface in this document. The HTML routes are not intended as long-term machine integration points.
 - The HTML UI uses form posts, redirects, and local Basic auth because it is a local operator console, not a general API surface.
+- The sync console now includes small remediation panels, but the HTML surface is still browser-oriented and intentionally narrower than the internal service model.
 - Route stability is intentionally lower for HTML pages than for `/api/v1`.
 - Inventory accuracy matters more than presentation here, so the route tables remain implementation-oriented.
 

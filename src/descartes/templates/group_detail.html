@@ -421,6 +421,7 @@
             <th>Kind</th>
             <th>Status</th>
             <th>Detected</th>
+            <th>Resolution note</th>
           </tr>
         </thead>
         <tbody>
@@ -431,10 +432,11 @@
               <td>{{ drift.drift_kind }}</td>
               <td><span class="status-pill status-{{ drift.status }}">{{ drift.status }}</span></td>
               <td>{{ drift.detected_at }}</td>
+              <td>{{ drift.resolution_note or "n/a" }}</td>
             </tr>
           {% else %}
             <tr>
-              <td colspan="5"><div class="empty-state">No drift records for this group.</div></td>
+              <td colspan="6"><div class="empty-state">No drift records for this group.</div></td>
             </tr>
           {% endfor %}
         </tbody>

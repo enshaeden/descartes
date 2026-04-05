@@ -351,6 +351,88 @@ def test_api_compare_sync_and_audit_endpoints(api_client, api_app):
     assert audit_verify_response.get_json()["audit_chain_valid"] is True
 
 
+def test_api_operator_remediation_endpoints(api_client, api_app, monkeypatch):
+    service = api_app.extensions["identity_lifecycle_service"]
+    connector = service.connectors[service._resolve_provider_id("okta")]
+
+    def terminal_failure(desired, *, correlation_id):
+        from descartes.domain.iam import ProviderOperationResult, ProviderId
+
+        return ProviderOperationResult(
+            provider_id=ProviderId.OKTA,
+            action="user_upsert",
+            success=False,
+            external_id=desired.external_id,
+            correlation_id=correlation_id,
+            error="terminal remediation test failure",
+            retryable=False,
+        )
+
+    monkeypatch.setattr(connector, "upsert_user", terminal_failure)
+    service.create_user(
+        user_id="u9008",
+        name="API Remediation User",
+        email="api.remediation.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    failed_action = next(
+        action
+        for action in service.store.list_provider_actions(provider_id=service._resolve_provider_id("okta"), subject_id="u9008")
+        if action.action_type.value == "upsert_user"
+    )
+
+    quarantine_response = api_client.post(
+        f"/api/v1/provider-actions/{failed_action.action_id}/quarantine",
+        json={"reason": "Waiting for provider incident rollback.", "actor": "spoofed.actor"},
+    )
+    retry_response = api_client.post(
+        f"/api/v1/provider-actions/{failed_action.action_id}/retry",
+        json={"reason": "Incident cleared; retry now.", "actor": "spoofed.actor"},
+    )
+
+    monkeypatch.undo()
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    okta_connector = service.connectors[service._resolve_provider_id("okta")]
+    okta_connector.reconcile_group_memberships(
+        group_external_id="okta-g-role-iam-analyst",
+        desired_member_external_ids=set(),
+        correlation_id="tamper",
+    )
+    service.sync_provider(provider_id="okta", direction="inbound", actor="test.sync")
+    drift_id = service.get_user_state("u9008")["drift_records"][0]["drift_id"]
+    acknowledge_response = api_client.post(
+        f"/api/v1/drift/{drift_id}/acknowledge",
+        json={"reason": "Accepted during API review.", "actor": "spoofed.actor"},
+    )
+    audit_events = service.show_audit(limit=40)
+
+    assert quarantine_response.status_code == 200
+    assert quarantine_response.get_json()["remediation"] == "quarantined"
+    assert "Waiting for provider incident rollback." in (
+        quarantine_response.get_json()["provider_action"]["last_error"] or ""
+    )
+    assert retry_response.status_code == 200
+    assert retry_response.get_json()["remediation"] == "retry_requested"
+    assert acknowledge_response.status_code == 200
+    assert acknowledge_response.get_json()["drift_record"]["status"] == "resolved"
+    assert any(
+        event["event_type"] == "PROVIDER_ACTION_QUARANTINED" and event["actor"] == "operator"
+        for event in audit_events
+    )
+    assert any(
+        event["event_type"] == "PROVIDER_ACTION_RETRY_REQUESTED" and event["actor"] == "operator"
+        for event in audit_events
+    )
+    assert any(
+        event["event_type"] == "DRIFT_RECORD_ACKNOWLEDGED" and event["actor"] == "operator"
+        for event in audit_events
+    )
+
+
 def test_api_returns_structured_errors(api_client):
     not_found_response = api_client.get("/api/v1/users/does-not-exist")
     validation_response = api_client.post(

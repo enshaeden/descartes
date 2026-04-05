@@ -444,12 +444,24 @@ def create_app(
     def sync_page():
         """Render provider health, sync state, backlog, and drift."""
         sync_status = service.list_sync_status()
+        remediation_actions = [
+            action
+            for action in sync_status["provider_actions"]
+            if action["status"] in {"failed", "retry_scheduled"}
+        ]
+        open_drift_records = [
+            drift
+            for drift in sync_status["drift_records"]
+            if drift["status"] == "open"
+        ]
         return render_template(
             "sync.html",
             page_title="Sync",
             page_subtitle="Run targeted reconciliation, watch connector health, and review backlog and drift without leaving context.",
             sync_status=sync_status,
             providers=sorted(provider.value for provider in service.connectors),
+            remediation_actions=remediation_actions,
+            open_drift_records=open_drift_records,
         )
 
     @app.get("/audit")
@@ -940,6 +952,87 @@ def create_app(
 
         flash("Ran sync for all providers.", "success")
         log_structured(logger, "web_sync_all_providers")
+        return redirect(redirect_target)
+
+    @app.post("/provider-actions/retry")
+    def retry_provider_action_route():
+        """Queue a failed provider action for another worker attempt."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
+        try:
+            action_id = int(request.form.get("action_id", "0"))
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
+            service.retry_provider_action(
+                action_id=action_id,
+                actor=principal.actor,
+                reason=request.form.get("reason", ""),
+            )
+        except (IdentityLifecycleError, ValueError) as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="retry_provider_action_failed",
+                message=str(exc),
+                redirect_target=redirect_target,
+            )
+
+        flash(f"Queued provider action {action_id} for retry.", "success")
+        log_structured(logger, "web_provider_action_retry_requested", action_id=action_id)
+        return redirect(redirect_target)
+
+    @app.post("/provider-actions/quarantine")
+    def quarantine_provider_action_route():
+        """Stop retrying a failed provider action until further operator action."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
+        try:
+            action_id = int(request.form.get("action_id", "0"))
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
+            service.quarantine_provider_action(
+                action_id=action_id,
+                actor=principal.actor,
+                reason=request.form.get("reason", ""),
+            )
+        except (IdentityLifecycleError, ValueError) as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="quarantine_provider_action_failed",
+                message=str(exc),
+                redirect_target=redirect_target,
+            )
+
+        flash(f"Quarantined provider action {action_id}.", "success")
+        log_structured(logger, "web_provider_action_quarantined", action_id=action_id)
+        return redirect(redirect_target)
+
+    @app.post("/drift/acknowledge")
+    def acknowledge_drift_route():
+        """Acknowledge an open drift record with explicit operator intent."""
+        redirect_target = _safe_redirect_target(request.form.get("return_to"), url_for("sync_page"))
+        try:
+            drift_id = request.form.get("drift_id", "")
+            principal = resolve_request_principal(
+                requested_actor=request.form.get("actor"),
+                default_actor="web.ui",
+            )
+            service.acknowledge_drift(
+                drift_id=drift_id,
+                actor=principal.actor,
+                reason=request.form.get("reason", ""),
+            )
+        except IdentityLifecycleError as exc:
+            return _handle_domain_error(
+                logger=logger,
+                action="acknowledge_drift_failed",
+                message=str(exc),
+                redirect_target=redirect_target,
+            )
+
+        flash(f"Acknowledged drift record {drift_id}.", "success")
+        log_structured(logger, "web_drift_acknowledged", drift_id=drift_id)
         return redirect(redirect_target)
 
     return app

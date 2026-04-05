@@ -488,6 +488,81 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SyncAllSummary'
+  /api/v1/provider-actions/{action_id}/retry:
+    post:
+      tags: [sync]
+      summary: Re-queue a failed provider action
+      parameters:
+        - $ref: '#/components/parameters/action_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemediationReasonRequest'
+      responses:
+        '200':
+          description: Provider action queued for retry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderActionRemediationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/provider-actions/{action_id}/quarantine:
+    post:
+      tags: [sync]
+      summary: Quarantine a failed provider action
+      parameters:
+        - $ref: '#/components/parameters/action_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemediationReasonRequest'
+      responses:
+        '200':
+          description: Provider action quarantined
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProviderActionRemediationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /api/v1/drift/{drift_id}/acknowledge:
+    post:
+      tags: [sync]
+      summary: Acknowledge an open drift record
+      parameters:
+        - $ref: '#/components/parameters/drift_id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemediationReasonRequest'
+      responses:
+        '200':
+          description: Drift record acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DriftRemediationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /api/v1/audit:
     get:
       tags: [audit]
@@ -534,6 +609,16 @@ components:
       in: path
       required: true
       schema: {type: string, enum: [okta, entra]}
+    action_id:
+      name: action_id
+      in: path
+      required: true
+      schema: {type: integer}
+    drift_id:
+      name: drift_id
+      in: path
+      required: true
+      schema: {type: string}
     resource_id_path:
       name: resource_id
       in: path
@@ -833,6 +918,13 @@ components:
           enum: [inbound, outbound, both]
         actor: {type: string}
       additionalProperties: false
+    RemediationReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string}
+        actor: {type: string}
+      additionalProperties: false
     UserSummary:
       type: object
       additionalProperties: true
@@ -961,6 +1053,26 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SyncSummary'
+      additionalProperties: false
+    ProviderActionRecord:
+      type: object
+      additionalProperties: true
+    DriftRecord:
+      type: object
+      additionalProperties: true
+    ProviderActionRemediationResponse:
+      type: object
+      properties:
+        remediation: {type: string}
+        provider_action:
+          $ref: '#/components/schemas/ProviderActionRecord'
+      additionalProperties: false
+    DriftRemediationResponse:
+      type: object
+      properties:
+        remediation: {type: string}
+        drift_record:
+          $ref: '#/components/schemas/DriftRecord'
       additionalProperties: false
     AuditCollection:
       type: object

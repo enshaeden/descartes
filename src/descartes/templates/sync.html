@@ -189,6 +189,7 @@
                 <th>Subject</th>
                 <th>Status</th>
                 <th>Attempts</th>
+                <th>Last error</th>
               </tr>
             </thead>
             <tbody>
@@ -200,10 +201,11 @@
                   <td>{{ action.subject_id }}</td>
                   <td><span class="status-pill status-{{ action.status }}">{{ action.status }}</span></td>
                   <td>{{ action.attempt_count }}</td>
+                  <td>{{ action.last_error or "n/a" }}</td>
                 </tr>
               {% else %}
                 <tr>
-                  <td colspan="6"><div class="empty-state">No provider actions recorded.</div></td>
+                  <td colspan="7"><div class="empty-state">No provider actions recorded.</div></td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -225,6 +227,7 @@
                 <th>Kind</th>
                 <th>Status</th>
                 <th>Detected</th>
+                <th>Resolution note</th>
               </tr>
             </thead>
             <tbody>
@@ -241,10 +244,11 @@
                   <td>{{ drift.drift_kind }}</td>
                   <td><span class="status-pill status-{{ drift.status }}">{{ drift.status }}</span></td>
                   <td>{{ drift.detected_at }}</td>
+                  <td>{{ drift.resolution_note or "n/a" }}</td>
                 </tr>
               {% else %}
                 <tr>
-                  <td colspan="5"><div class="empty-state">No drift records recorded.</div></td>
+                  <td colspan="6"><div class="empty-state">No drift records recorded.</div></td>
                 </tr>
               {% endfor %}
             </tbody>
@@ -315,6 +319,93 @@
             <button type="submit">Expire break-glass</button>
           </div>
         </form>
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Retry failed action</h3>
+          <p>Pick a failed or retry-scheduled provider action and requeue it with an audited reason.</p>
+        </div>
+        {% if remediation_actions %}
+          <form class="form-grid compact-form" method="post" action="{{ url_for('retry_provider_action_route') }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+            <input type="hidden" name="actor" value="web.ui">
+            <label>Provider action
+              <select name="action_id" required>
+                {% for action in remediation_actions %}
+                  <option value="{{ action.action_id }}">{{ action.action_id }} · {{ action.provider }} · {{ action.action_type }} · {{ action.subject_id }} · {{ action.status }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Reason
+              <input name="reason" placeholder="Explain why this action should retry." required>
+            </label>
+            <div class="form-actions">
+              <button type="submit">Retry selected action</button>
+            </div>
+          </form>
+        {% else %}
+          <div class="empty-state">No failed or retry-scheduled provider actions need retry.</div>
+        {% endif %}
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Quarantine failed action</h3>
+          <p>Stop retrying a failed or retry-scheduled action until an operator explicitly requeues it.</p>
+        </div>
+        {% if remediation_actions %}
+          <form class="form-grid compact-form" method="post" action="{{ url_for('quarantine_provider_action_route') }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+            <input type="hidden" name="actor" value="web.ui">
+            <label>Provider action
+              <select name="action_id" required>
+                {% for action in remediation_actions %}
+                  <option value="{{ action.action_id }}">{{ action.action_id }} · {{ action.provider }} · {{ action.action_type }} · {{ action.subject_id }} · {{ action.status }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Reason
+              <input name="reason" placeholder="Explain why this action should be quarantined." required>
+            </label>
+            <div class="form-actions">
+              <button type="submit">Quarantine selected action</button>
+            </div>
+          </form>
+        {% else %}
+          <div class="empty-state">No failed or retry-scheduled provider actions need quarantine.</div>
+        {% endif %}
+      </article>
+
+      <article class="panel panel-secondary">
+        <div class="panel-heading">
+          <h3>Acknowledge drift</h3>
+          <p>Suppress an open drift record with an audited explanation when you want to defer outward correction.</p>
+        </div>
+        {% if open_drift_records %}
+          <form class="form-grid compact-form" method="post" action="{{ url_for('acknowledge_drift_route') }}">
+            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="return_to" value="{{ url_for('sync_page') }}">
+            <input type="hidden" name="actor" value="web.ui">
+            <label>Drift record
+              <select name="drift_id" required>
+                {% for drift in open_drift_records %}
+                  <option value="{{ drift.drift_id }}">{{ drift.drift_id }} · {{ drift.provider }} · {{ drift.entity_id }} · {{ drift.drift_kind }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Reason
+              <input name="reason" placeholder="Explain why this drift is acknowledged." required>
+            </label>
+            <div class="form-actions">
+              <button type="submit">Acknowledge selected drift</button>
+            </div>
+          </form>
+        {% else %}
+          <div class="empty-state">No open drift records need acknowledgement.</div>
+        {% endif %}
       </article>
     </aside>
   </section>

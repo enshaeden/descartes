@@ -90,6 +90,14 @@ Bootstrap:
 | `list_sync_status()` | Return the consolidated sync and drift read model. | `connector_health`, `sync_states`, `worker_states`, `provider_action_backlog`, `provider_actions`, `drift_records`, and `open_drift_count`. | Read-only. |
 | `list_connector_health()` | Return live connector health summaries for enabled providers. | List of connector health dicts. | Read-only aside from connector health probes. |
 
+### Remediation methods
+
+| Method | Purpose | Key outputs | Notable side effects |
+| --- | --- | --- | --- |
+| `retry_provider_action(...)` | Re-queue a failed or retry-scheduled provider action with explicit operator intent. | Updated provider-action dict. | Moves the action back to `pending`, preserves retry metadata, and emits `PROVIDER_ACTION_RETRY_REQUESTED`. |
+| `quarantine_provider_action(...)` | Stop retrying a failed or retry-scheduled provider action until an operator explicitly requeues it again. | Updated provider-action dict. | Leaves the action in a failed terminal state with an operator-authored quarantine note and emits `PROVIDER_ACTION_QUARANTINED`. |
+| `acknowledge_drift(...)` | Resolve an open drift record with an explicit operator acknowledgement reason. | Updated drift-record dict. | Marks drift as `resolved`, records the operator reason in `resolution_note`, and emits `DRIFT_RECORD_ACKNOWLEDGED`. |
+
 ### Read and lookup methods
 
 | Method | Purpose | Key outputs | Notable side effects |

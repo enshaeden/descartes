@@ -98,4 +98,4 @@ The repository should keep a clear distinction between modes:
 - fake provider mode: current provider behavior for tests and offline review
 - real integration mode: Phase 3 adds one narrow live Okta group membership projection path behind the same connector, queue, and worker boundaries
 
-Phase 4 adds minimal real operator auth, but broader live provider coverage and deeper auth integration are still deferred to later phases.
+Phase 4 adds minimal real operator auth, and Phase 5 adds narrow remediation flows on top of the existing sync, provider-action, and drift surfaces. Broader live provider coverage, deeper auth integration, and wider remediation remain deferred to later phases.

@@ -728,6 +728,195 @@ class IdentityLifecycleService:
             for _, connector in sorted(self.connectors.items(), key=lambda item: item[0].value)
         ]
 
+    def retry_provider_action(
+        self,
+        *,
+        action_id: int,
+        actor: str = "system",
+        reason: str,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Re-queue a failed provider action for worker processing."""
+        timestamp = occurred_at or self._utcnow()
+        normalized_reason = self._normalize_required("reason", reason)
+        action = self._require_provider_action_record(action_id)
+        if action.status not in {ProviderActionStatus.FAILED, ProviderActionStatus.RETRY_SCHEDULED}:
+            raise DomainValidationError(
+                f"Provider action {action_id} is not eligible for retry from status '{action.status.value}'."
+            )
+
+        updated = ProviderActionRecord(
+            action_id=action.action_id,
+            provider_id=action.provider_id,
+            action_type=action.action_type,
+            idempotency_key=action.idempotency_key,
+            subject_id=action.subject_id,
+            correlation_id=self._remediation_correlation_id(
+                remediation_type="provider_action_retry",
+                identifier=str(action_id),
+                occurred_at=timestamp,
+            ),
+            status=ProviderActionStatus.PENDING,
+            attempt_count=action.attempt_count,
+            created_at=action.created_at,
+            updated_at=timestamp,
+            payload=action.payload,
+            external_id=action.external_id,
+            next_attempt_at=timestamp,
+            last_attempted_at=action.last_attempted_at,
+            last_error=action.last_error,
+        )
+        with self.store.transaction():
+            self.store.update_provider_action(updated)
+            self.store.append_audit_event(
+                event_type="PROVIDER_ACTION_RETRY_REQUESTED",
+                actor=actor,
+                subject_id=action.subject_id,
+                payload={
+                    "action_id": action.action_id,
+                    "provider": action.provider_id.value,
+                    "action_type": action.action_type.value,
+                    "previous_status": action.status.value,
+                    "attempt_count": action.attempt_count,
+                    "reason": normalized_reason,
+                    "previous_error": action.last_error,
+                },
+                occurred_at=timestamp,
+            )
+        log_structured(
+            self.logger,
+            "provider_action_retry_requested",
+            action_id=action.action_id,
+            provider=action.provider_id.value,
+            actor=actor,
+            previous_status=action.status.value,
+        )
+        return updated.to_dict()
+
+    def quarantine_provider_action(
+        self,
+        *,
+        action_id: int,
+        actor: str = "system",
+        reason: str,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Explicitly stop retrying a failed provider action until an operator intervenes again."""
+        timestamp = occurred_at or self._utcnow()
+        normalized_reason = self._normalize_required("reason", reason)
+        action = self._require_provider_action_record(action_id)
+        if action.status not in {ProviderActionStatus.FAILED, ProviderActionStatus.RETRY_SCHEDULED}:
+            raise DomainValidationError(
+                f"Provider action {action_id} is not eligible for quarantine from status '{action.status.value}'."
+            )
+        quarantine_note = f"Operator quarantined action: {normalized_reason}"
+        if action.last_error:
+            quarantine_note = f"{quarantine_note}. Previous error: {action.last_error}"
+
+        updated = ProviderActionRecord(
+            action_id=action.action_id,
+            provider_id=action.provider_id,
+            action_type=action.action_type,
+            idempotency_key=action.idempotency_key,
+            subject_id=action.subject_id,
+            correlation_id=self._remediation_correlation_id(
+                remediation_type="provider_action_quarantine",
+                identifier=str(action_id),
+                occurred_at=timestamp,
+            ),
+            status=ProviderActionStatus.FAILED,
+            attempt_count=action.attempt_count,
+            created_at=action.created_at,
+            updated_at=timestamp,
+            payload=action.payload,
+            external_id=action.external_id,
+            next_attempt_at=None,
+            last_attempted_at=action.last_attempted_at,
+            last_error=quarantine_note,
+        )
+        with self.store.transaction():
+            self.store.update_provider_action(updated)
+            self.store.append_audit_event(
+                event_type="PROVIDER_ACTION_QUARANTINED",
+                actor=actor,
+                subject_id=action.subject_id,
+                payload={
+                    "action_id": action.action_id,
+                    "provider": action.provider_id.value,
+                    "action_type": action.action_type.value,
+                    "previous_status": action.status.value,
+                    "attempt_count": action.attempt_count,
+                    "reason": normalized_reason,
+                    "previous_error": action.last_error,
+                },
+                occurred_at=timestamp,
+            )
+        log_structured(
+            self.logger,
+            "provider_action_quarantined",
+            action_id=action.action_id,
+            provider=action.provider_id.value,
+            actor=actor,
+            previous_status=action.status.value,
+        )
+        return updated.to_dict()
+
+    def acknowledge_drift(
+        self,
+        *,
+        drift_id: str,
+        actor: str = "system",
+        reason: str,
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Acknowledge open drift with explicit operator intent."""
+        timestamp = occurred_at or self._utcnow()
+        normalized_reason = self._normalize_required("reason", reason)
+        record = self._require_drift_record(drift_id)
+        if record.status != DriftStatus.OPEN:
+            raise DomainValidationError(
+                f"Drift record '{drift_id}' is not open and cannot be acknowledged."
+            )
+        updated = DriftRecord(
+            drift_id=record.drift_id,
+            provider_id=record.provider_id,
+            entity_type=record.entity_type,
+            entity_id=record.entity_id,
+            drift_kind=record.drift_kind,
+            status=DriftStatus.RESOLVED,
+            detected_at=record.detected_at,
+            updated_at=timestamp,
+            desired_state=record.desired_state,
+            observed_state=record.observed_state,
+            resolution_note=f"Acknowledged by {actor}: {normalized_reason}",
+        )
+        with self.store.transaction():
+            self.store.upsert_drift_record(updated)
+            self.store.append_audit_event(
+                event_type="DRIFT_RECORD_ACKNOWLEDGED",
+                actor=actor,
+                subject_id=record.entity_id,
+                payload={
+                    "drift_id": record.drift_id,
+                    "provider": record.provider_id.value,
+                    "entity_type": record.entity_type,
+                    "entity_id": record.entity_id,
+                    "drift_kind": record.drift_kind,
+                    "reason": normalized_reason,
+                },
+                occurred_at=timestamp,
+            )
+        log_structured(
+            self.logger,
+            "drift_record_acknowledged",
+            drift_id=record.drift_id,
+            provider=record.provider_id.value,
+            actor=actor,
+            entity_id=record.entity_id,
+            drift_kind=record.drift_kind,
+        )
+        return updated.to_dict()
+
     def search_users(
         self,
         *,
@@ -4245,6 +4434,21 @@ class IdentityLifecycleService:
             raise DomainValidationError(f"User '{user.user_id}' is not active.")
         return user
 
+    def _require_provider_action_record(self, action_id: int) -> ProviderActionRecord:
+        if action_id <= 0:
+            raise DomainValidationError("Field 'action_id' must be a positive integer.")
+        action = self.store.get_provider_action_by_id(action_id)
+        if action is None:
+            raise NotFoundError(f"Provider action '{action_id}' was not found.")
+        return action
+
+    def _require_drift_record(self, drift_id: str) -> DriftRecord:
+        normalized_drift_id = self._normalize_required("drift_id", drift_id)
+        record = self.store.get_drift_record(normalized_drift_id)
+        if record is None:
+            raise NotFoundError(f"Drift record '{normalized_drift_id}' was not found.")
+        return record
+
     def _resolve_provider_id(self, value: str) -> ProviderId:
         normalized = self._normalize_required("provider_id", value)
         try:
@@ -4358,6 +4562,15 @@ class IdentityLifecycleService:
     @staticmethod
     def _provider_action_retry_delay_seconds(attempt_count: int) -> int:
         return min(300, 30 * (2 ** max(0, attempt_count - 1)))
+
+    @staticmethod
+    def _remediation_correlation_id(
+        *,
+        remediation_type: str,
+        identifier: str,
+        occurred_at: datetime,
+    ) -> str:
+        return f"{remediation_type}:{identifier}:{occurred_at.isoformat()}"
 
     @staticmethod
     def _utcnow() -> datetime:

@@ -237,6 +237,7 @@ Read this file after the README when reviewing system shape or evaluating whethe
 - Sync is polling-driven. Webhook ingestion is not implemented.
 - Phase 2 adds a small internal scheduler runtime for expiry and recurring reconciliation, but it is still a single-process local loop rather than a distributed scheduler.
 - Phase 4 adds local Basic auth with static configured users and roles, but it is not an enterprise identity integration.
+- Phase 5 adds explicit operator remediation for failed provider actions and open drift, but it is intentionally limited to retry, quarantine, and acknowledgement rather than broader incident-management workflows.
 - There is no standalone migration framework beyond the current schema initialization path.
 - Projection currently targets group membership only.
 - The local runtime avoids external credentials and services, which keeps behavior deterministic but narrows deployment realism.

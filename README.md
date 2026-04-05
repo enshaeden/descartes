@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 4 of the next-stage roadmap adds minimal real operator authentication and authorization on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, and the web UI plus `/api/v1` now require authenticated local operator accounts.
+Phase 5 of the next-stage roadmap adds narrow operator remediation flows on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, the web UI plus `/api/v1` require authenticated local operator accounts, and operators can now retry or quarantine failed provider actions and acknowledge open drift with audited intent.
 
 ## What Problem It Models
 
@@ -23,6 +23,7 @@ Identity operations are rarely hard because a user record exists. They become ha
 - Inbound and outbound Okta and Entra sync with provider-linked identities and projection bindings.
 - Durable provider action staging in SQLite with visible action history and retry metadata.
 - Drift inspection and compare workflows across canonical, projected, and provider-linked state.
+- Narrow remediation flows for failed provider actions and open drift.
 - Append-only audit events with hash-chain verification.
 - One application service shared by the CLI, server-rendered UI, and `/api/v1`.
 
@@ -158,6 +159,14 @@ python3 -m descartes.scheduler \
 
 Reviewer takeaway: scheduled maintenance now runs through the same application service and shows up in existing audit and sync surfaces. The scheduler does not replace the separate worker runtime; outbound queued actions still require the worker to execute them.
 
+To exercise the Phase 5 remediation surfaces after creating drift or a failed provider action, open `/sync` and use the remediation panels to:
+
+- retry a failed or retry-scheduled provider action with an audited reason
+- quarantine a failed or retry-scheduled provider action until an operator explicitly requeues it
+- acknowledge an open drift record with a reason when you want to defer outward correction
+
+Reviewer takeaway: remediation stays explicit and auditable. The sync console now exposes a small set of operator actions on top of the existing backlog and drift views rather than inventing a separate incident workflow.
+
 ## Operator Access
 
 The web UI and `/api/v1` now use a minimal local-only Basic auth model.
@@ -174,6 +183,15 @@ Example API call:
 curl -u operator:operator-demo-password \
   http://127.0.0.1:8000/api/v1/users
 ```
+
+## Remediation Scope
+
+Phase 5 keeps remediation intentionally small.
+
+- supported failed-action remediation: retry a failed or retry-scheduled provider action, or quarantine it with a reason
+- supported drift remediation: acknowledge an open drift record with a reason
+- all remediation actions emit audit events tied to the authenticated operator principal
+- updated provider-action and drift state remains visible in `/sync`, `/users/<user_id>`, `/groups/<group_id>`, and `/audit`
 
 ## Real Integration Mode
 
@@ -222,6 +240,7 @@ What this mode is not:
 - Break-glass expiry and recurring provider reconciliation can now run through a simple scheduler runtime, but it remains a single-process internal loop rather than a distributed or HA scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API now use local Basic auth with checked-in demo accounts. This is intentionally limited local operator auth, not enterprise SSO, federation, or production-grade secret management.
+- Operator remediation is intentionally narrow: retry or quarantine failed provider actions and acknowledge open drift. The product does not yet attempt full auto-remediation, incident management, or broader suppression workflows.
 - The worker and scheduler are still separate local runtimes. The scheduler does not execute queued outbound provider actions itself, and there is still no external queue, multi-worker coordination layer, or HA runtime model.
 - Real integration mode currently uses an Okta API token from the environment and intentionally leaves all non-membership provider behavior in fake or local-review mode.
 

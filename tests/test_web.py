@@ -521,6 +521,103 @@ def test_sync_page_renders_and_actions(client):
     assert b"Ran inbound sync for okta." in sync_response.data
 
 
+def test_sync_page_exposes_and_executes_remediation_actions(client, web_app, monkeypatch):
+    service = web_app.extensions["identity_lifecycle_service"]
+    connector = service.connectors[service._resolve_provider_id("okta")]
+
+    def terminal_failure(desired, *, correlation_id):
+        from descartes.domain.iam import ProviderOperationResult, ProviderId
+
+        return ProviderOperationResult(
+            provider_id=ProviderId.OKTA,
+            action="user_upsert",
+            success=False,
+            external_id=desired.external_id,
+            correlation_id=correlation_id,
+            error="terminal remediation test failure",
+            retryable=False,
+        )
+
+    monkeypatch.setattr(connector, "upsert_user", terminal_failure)
+    service.create_user(
+        user_id="u5016",
+        name="Web Remediation User",
+        email="web.remediation.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    failed_action = next(
+        action
+        for action in service.store.list_provider_actions(provider_id=service._resolve_provider_id("okta"), subject_id="u5016")
+        if action.action_type.value == "upsert_user"
+    )
+
+    page_response = client.get("/sync")
+    quarantine_response = client.post(
+        "/provider-actions/quarantine",
+        data={
+            "_csrf_token": _csrf(client),
+            "action_id": str(failed_action.action_id),
+            "reason": "Waiting for provider-side cleanup.",
+            "actor": "spoofed.actor",
+            "return_to": "/sync",
+        },
+        follow_redirects=True,
+    )
+    retry_response = client.post(
+        "/provider-actions/retry",
+        data={
+            "_csrf_token": _csrf(client),
+            "action_id": str(failed_action.action_id),
+            "reason": "Provider issue resolved; retry now.",
+            "actor": "spoofed.actor",
+            "return_to": "/sync",
+        },
+        follow_redirects=True,
+    )
+
+    monkeypatch.undo()
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    okta_connector = service.connectors[service._resolve_provider_id("okta")]
+    okta_connector.reconcile_group_memberships(
+        group_external_id="okta-g-role-iam-analyst",
+        desired_member_external_ids=set(),
+        correlation_id="tamper",
+    )
+    service.sync_provider(provider_id="okta", direction="inbound", actor="test.sync")
+    drift_id = service.get_user_state("u5016")["drift_records"][0]["drift_id"]
+    acknowledge_response = client.post(
+        "/drift/acknowledge",
+        data={
+            "_csrf_token": _csrf(client),
+            "drift_id": drift_id,
+            "reason": "Accepted during operator review.",
+            "actor": "spoofed.actor",
+            "return_to": "/sync",
+        },
+        follow_redirects=True,
+    )
+
+    user_state = service.get_user_state("u5016")
+    audit_events = service.show_audit(limit=40)
+
+    assert page_response.status_code == 200
+    assert b"Retry failed action" in page_response.data
+    assert b"Quarantine failed action" in page_response.data
+    assert quarantine_response.status_code == 200
+    assert b"Quarantined provider action" in quarantine_response.data
+    assert retry_response.status_code == 200
+    assert b"Queued provider action" in retry_response.data
+    assert acknowledge_response.status_code == 200
+    assert b"Acknowledged drift record" in acknowledge_response.data
+    assert any(action["status"] == "succeeded" for action in user_state["provider_actions"])
+    assert any(drift["status"] == "resolved" for drift in user_state["drift_records"])
+    assert any(event["event_type"] == "PROVIDER_ACTION_QUARANTINED" for event in audit_events)
+    assert any(event["event_type"] == "DRIFT_RECORD_ACKNOWLEDGED" for event in audit_events)
+
+
 def test_audit_page_renders_and_filters(client, web_app):
     service = web_app.extensions["identity_lifecycle_service"]
     service.create_user(
