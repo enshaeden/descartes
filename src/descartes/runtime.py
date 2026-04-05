@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 
 
@@ -21,6 +22,47 @@ class ScheduledOperationSeam:
     operation_id: str
     service_method: str
     description: str
+
+
+class WorkerRunStatus(StrEnum):
+    """Worker runtime status."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    SUCCESS = "success"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class WorkerStateRecord:
+    """Persisted worker runtime state for operator visibility."""
+
+    worker_id: str
+    status: WorkerRunStatus
+    last_started_at: datetime | None
+    last_completed_at: datetime | None
+    last_success_at: datetime | None
+    last_heartbeat_at: datetime | None
+    claimed_action_count: int
+    last_error: str | None
+    run_id: str | None
+    details: tuple[tuple[str, str], ...] = ()
+
+    def to_dict(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "worker_id": self.worker_id,
+            "status": self.status.value,
+            "last_started_at": self.last_started_at.isoformat() if self.last_started_at else None,
+            "last_completed_at": self.last_completed_at.isoformat() if self.last_completed_at else None,
+            "last_success_at": self.last_success_at.isoformat() if self.last_success_at else None,
+            "last_heartbeat_at": self.last_heartbeat_at.isoformat() if self.last_heartbeat_at else None,
+            "claimed_action_count": self.claimed_action_count,
+            "last_error": self.last_error,
+            "run_id": self.run_id,
+        }
+        if self.details:
+            payload["details"] = {key: value for key, value in self.details}
+        return payload
 
 
 SCHEDULED_OPERATION_SEAMS = (

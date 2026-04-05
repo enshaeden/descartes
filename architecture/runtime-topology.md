@@ -2,7 +2,7 @@
 
 ## What this is
 
-This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0 and the runtime roles those seams are intended to support.
+This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0 and the worker runtime introduced in Phase 1.
 
 This is not a statement that every runtime described here already exists as an executable process today.
 
@@ -12,11 +12,11 @@ Today, Descartes still runs as a local, inspectable control plane:
 
 - the Flask app serves the server-rendered UI and `/api/v1`
 - the CLI and web app both call the same in-process `IdentityLifecycleService`
-- provider action staging is durable in SQLite, but outbound provider execution still runs inline during outbound sync
+- provider action staging is durable in SQLite, and outbound provider execution now runs through a dedicated worker runtime
 - break-glass expiry still runs through explicit operator invocation of `expire_access`
 - web and API mutations still run in trusted local-review mode with no real authentication or authorization enforcement
 
-Phase 0 adds internal seams for:
+Current runtime seams include:
 
 - provider action execution
 - runtime role naming
@@ -51,8 +51,8 @@ Expected boundaries:
 
 Phase status:
 
-- target role documented in Phase 0
-- separate runtime introduced in Phase 1
+- implemented in Phase 1 as `python -m descartes.worker` and `descartes-worker`
+- keeps sync focused on staging desired outbound work instead of executing it inline
 
 ### `scheduler`
 
@@ -77,16 +77,11 @@ Phase status:
 
 ## Phase alignment
 
-### Phase 0
-
-- document runtime targets
-- add internal seams only
-- preserve current inline outbound execution and manual expiry behavior
-
 ### Phase 1
 
 - move outbound provider execution behind a real worker runtime
 - keep sync focused on staging and reconciliation intent
+- surface worker status through existing sync and backlog views
 
 ### Phase 2
 
@@ -100,4 +95,4 @@ The repository should keep a clear distinction between modes:
 - fake provider mode: current provider behavior for tests and offline review
 - real integration mode: later narrow live provider support behind the same connector and queue boundaries
 
-Phase 0 does not change those runtime truths. It only makes the future topology easier to add without collapsing domain, application, and infrastructure boundaries.
+Phase 1 changes only the outbound execution path. Scheduler automation, live provider integration, and real operator auth are still deferred to later phases.

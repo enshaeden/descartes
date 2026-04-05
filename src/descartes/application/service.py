@@ -46,6 +46,7 @@ from descartes.domain.models import (
 )
 from descartes.domain.rbac import RbacCatalog
 from descartes.logging_utils import log_structured
+from descartes.runtime import WorkerRunStatus, WorkerStateRecord
 
 
 _MISSING = object()
@@ -511,12 +512,116 @@ class IdentityLifecycleService:
         ]
         return {"providers": results}
 
+    def run_worker_cycle(
+        self,
+        *,
+        provider_id: str | None = None,
+        actor: str = "worker",
+        worker_id: str = "descartes-worker",
+        occurred_at: datetime | None = None,
+    ) -> dict[str, object]:
+        """Run one worker cycle against queued provider actions."""
+        timestamp = occurred_at or self._utcnow()
+        provider_ids = (
+            (self._resolve_provider_id(provider_id),)
+            if provider_id is not None
+            else tuple(
+                current_provider_id
+                for current_provider_id, config in sorted(
+                    self.iam_config.providers.items(),
+                    key=lambda item: item[0].value,
+                )
+                if config.enabled and config.outbound_enabled and current_provider_id in self.connectors
+            )
+        )
+        run_id = self._worker_run_id(worker_id, timestamp)
+        self._record_worker_state(
+            worker_id=worker_id,
+            status=WorkerRunStatus.RUNNING,
+            occurred_at=timestamp,
+            run_id=run_id,
+            last_error=None,
+            claimed_action_count=0,
+            details={"actor": actor},
+        )
+        self.store.append_audit_event(
+            event_type="WORKER_RUN_STARTED",
+            actor=actor,
+            subject_id=worker_id,
+            payload={"worker_id": worker_id, "run_id": run_id},
+            occurred_at=timestamp,
+        )
+        try:
+            provider_results = [
+                self._run_worker_cycle_for_provider(
+                    provider_id=current_provider_id,
+                    actor=actor,
+                    occurred_at=timestamp,
+                    run_id=run_id,
+                )
+                for current_provider_id in provider_ids
+            ]
+            total_claimed = sum(int(result["claimed_action_count"]) for result in provider_results)
+            total_processed = sum(
+                int(result["processed_user_actions"]) + int(result["processed_group_actions"])
+                for result in provider_results
+            )
+            self._record_worker_state(
+                worker_id=worker_id,
+                status=WorkerRunStatus.SUCCESS,
+                occurred_at=timestamp,
+                run_id=run_id,
+                last_error=None,
+                claimed_action_count=total_claimed,
+                details={
+                    "actor": actor,
+                    "provider_count": str(len(provider_results)),
+                    "processed_actions": str(total_processed),
+                },
+            )
+            self.store.append_audit_event(
+                event_type="WORKER_RUN_COMPLETED",
+                actor=actor,
+                subject_id=worker_id,
+                payload={
+                    "worker_id": worker_id,
+                    "run_id": run_id,
+                    "provider_results": provider_results,
+                },
+                occurred_at=timestamp,
+            )
+            return {
+                "status": "success",
+                "worker_id": worker_id,
+                "run_id": run_id,
+                "providers": provider_results,
+            }
+        except Exception as exc:
+            self._record_worker_state(
+                worker_id=worker_id,
+                status=WorkerRunStatus.FAILED,
+                occurred_at=timestamp,
+                run_id=run_id,
+                last_error=str(exc),
+                claimed_action_count=0,
+                details={"actor": actor},
+            )
+            self.store.append_audit_event(
+                event_type="WORKER_RUN_FAILED",
+                actor=actor,
+                subject_id=worker_id,
+                payload={"worker_id": worker_id, "run_id": run_id, "error": str(exc)},
+                occurred_at=timestamp,
+            )
+            raise
+
     def list_sync_status(self) -> dict[str, object]:
         """Return connector health, sync state, and drift summaries."""
         drift_records = [record.to_dict() for record in self.store.list_drift_records()]
         return {
             "connector_health": self.list_connector_health(),
             "sync_states": [state.to_dict() for state in self.store.list_sync_states()],
+            "worker_states": [state.to_dict() for state in self.store.list_worker_states()],
             "provider_action_backlog": self.store.provider_action_backlog_summary(),
             "provider_actions": [action.to_dict() for action in self.store.list_provider_actions()],
             "drift_records": drift_records,
@@ -2149,32 +2254,12 @@ class IdentityLifecycleService:
                 run_id=run_id,
                 target_users=target_users,
             )
-            user_action_results = self._process_provider_action_queue(
-                provider_id=provider_id,
-                actor=actor,
-                occurred_at=occurred_at,
-                run_id=run_id,
-                action_types=(
-                    ProviderActionType.UPSERT_USER,
-                    ProviderActionType.REACTIVATE_USER,
-                    ProviderActionType.DEACTIVATE_USER,
-                ),
-                force_retry=force_retry,
-            )
             staged_group_actions, matched_bindings = self._stage_outbound_group_actions(
                 provider_id=provider_id,
                 actor=actor,
                 occurred_at=occurred_at,
                 run_id=run_id,
                 target_users=target_users,
-            )
-            group_action_results = self._process_provider_action_queue(
-                provider_id=provider_id,
-                actor=actor,
-                occurred_at=occurred_at,
-                run_id=run_id,
-                action_types=(ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,),
-                force_retry=force_retry,
             )
             self._refresh_projection_bindings(
                 provider_id=provider_id,
@@ -2192,9 +2277,9 @@ class IdentityLifecycleService:
                 last_error=None,
                 details={
                     "staged_user_actions": str(staged_user_actions),
-                    "processed_user_actions": str(user_action_results["processed"]),
+                    "processed_user_actions": "0",
                     "staged_group_actions": str(staged_group_actions),
-                    "processed_group_actions": str(group_action_results["processed"]),
+                    "processed_group_actions": "0",
                 },
             )
             self.store.append_audit_event(
@@ -2206,9 +2291,9 @@ class IdentityLifecycleService:
                     "direction": SyncDirection.OUTBOUND.value,
                     "run_id": run_id,
                     "staged_user_actions": staged_user_actions,
-                    "processed_user_actions": user_action_results["processed"],
+                    "processed_user_actions": 0,
                     "staged_group_actions": staged_group_actions,
-                    "processed_group_actions": group_action_results["processed"],
+                    "processed_group_actions": 0,
                 },
                 occurred_at=occurred_at,
             )
@@ -2216,9 +2301,9 @@ class IdentityLifecycleService:
                 "status": "success",
                 "run_id": run_id,
                 "staged_user_actions": staged_user_actions,
-                "processed_user_actions": user_action_results["processed"],
+                "processed_user_actions": 0,
                 "staged_group_actions": staged_group_actions,
-                "processed_group_actions": group_action_results["processed"],
+                "processed_group_actions": 0,
             }
         except Exception as exc:
             self._record_sync_state(
@@ -2521,8 +2606,8 @@ class IdentityLifecycleService:
         run_id: str,
         action_types: tuple[ProviderActionType, ...],
         force_retry: bool,
-    ) -> dict[str, int]:
-        summary = self._require_provider_action_runner().run_pending_actions(
+    ):
+        return self._require_provider_action_runner().run_pending_actions(
             provider_id=provider_id,
             actor=actor,
             occurred_at=occurred_at,
@@ -2530,7 +2615,66 @@ class IdentityLifecycleService:
             action_types=action_types,
             force_retry=force_retry,
         )
-        return summary.to_dict()
+
+    def _run_worker_cycle_for_provider(
+        self,
+        *,
+        provider_id: ProviderId,
+        actor: str,
+        occurred_at: datetime,
+        run_id: str,
+    ) -> dict[str, object]:
+        user_action_results = self._process_provider_action_queue(
+            provider_id=provider_id,
+            actor=actor,
+            occurred_at=occurred_at,
+            run_id=run_id,
+            action_types=(
+                ProviderActionType.UPSERT_USER,
+                ProviderActionType.REACTIVATE_USER,
+                ProviderActionType.DEACTIVATE_USER,
+            ),
+            force_retry=False,
+        )
+        processed_user_ids = set(user_action_results.processed_subject_ids)
+        staged_group_actions = 0
+        matched_bindings: list[ProviderProjectionBinding] = []
+        if processed_user_ids:
+            staged_group_actions, matched_bindings = self._stage_outbound_group_actions(
+                provider_id=provider_id,
+                actor=actor,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                target_users=self._outbound_target_users(user_ids=processed_user_ids),
+            )
+        group_action_results = self._process_provider_action_queue(
+            provider_id=provider_id,
+            actor=actor,
+            occurred_at=occurred_at,
+            run_id=run_id,
+            action_types=(ProviderActionType.RECONCILE_GROUP_MEMBERSHIP,),
+            force_retry=False,
+        )
+        if matched_bindings or group_action_results.processed:
+            self._refresh_projection_bindings(
+                provider_id=provider_id,
+                occurred_at=occurred_at,
+                run_id=run_id,
+                matched_bindings=matched_bindings,
+            )
+            self._recalculate_provider_drift(provider_id=provider_id, occurred_at=occurred_at)
+        return {
+            "provider": provider_id.value,
+            "claimed_action_count": (
+                user_action_results.claimed_action_count + group_action_results.claimed_action_count
+            ),
+            "processed_user_actions": user_action_results.processed,
+            "processed_group_actions": group_action_results.processed,
+            "succeeded_actions": user_action_results.succeeded + group_action_results.succeeded,
+            "retried_actions": user_action_results.retried + group_action_results.retried,
+            "failed_actions": user_action_results.failed + group_action_results.failed,
+            "staged_group_actions": staged_group_actions,
+        }
 
     def _execute_provider_action(
         self,
@@ -3179,6 +3323,45 @@ class IdentityLifecycleService:
                 last_completed_at=occurred_at if status != SyncRunStatus.RUNNING else existing.last_completed_at if existing else None,
                 last_success_at=occurred_at if status == SyncRunStatus.SUCCESS else existing.last_success_at if existing else None,
                 cursor=existing.cursor if existing else None,
+                last_error=last_error,
+                run_id=run_id,
+                details=tuple(sorted(details.items())),
+            )
+        )
+
+    def _record_worker_state(
+        self,
+        *,
+        worker_id: str,
+        status: WorkerRunStatus,
+        occurred_at: datetime,
+        run_id: str,
+        last_error: str | None,
+        claimed_action_count: int,
+        details: dict[str, str],
+    ) -> None:
+        existing = {state.worker_id: state for state in self.store.list_worker_states()}.get(worker_id)
+        self.store.upsert_worker_state(
+            WorkerStateRecord(
+                worker_id=worker_id,
+                status=status,
+                last_started_at=(
+                    occurred_at
+                    if status == WorkerRunStatus.RUNNING
+                    else existing.last_started_at if existing else occurred_at
+                ),
+                last_completed_at=(
+                    occurred_at
+                    if status != WorkerRunStatus.RUNNING
+                    else existing.last_completed_at if existing else None
+                ),
+                last_success_at=(
+                    occurred_at
+                    if status == WorkerRunStatus.SUCCESS
+                    else existing.last_success_at if existing else None
+                ),
+                last_heartbeat_at=occurred_at,
+                claimed_action_count=claimed_action_count,
                 last_error=last_error,
                 run_id=run_id,
                 details=tuple(sorted(details.items())),
@@ -3965,6 +4148,10 @@ class IdentityLifecycleService:
 
     def _sync_run_id(self, provider_id: ProviderId, direction: SyncDirection, occurred_at: datetime) -> str:
         return f"{provider_id.value}:{direction.value}:{occurred_at.isoformat()}"
+
+    @staticmethod
+    def _worker_run_id(worker_id: str, occurred_at: datetime) -> str:
+        return f"{worker_id}:{occurred_at.isoformat()}"
 
     @staticmethod
     def _permission_sort_key(permission: PermissionGrant) -> tuple[str, str, str, str]:

@@ -66,6 +66,7 @@ def test_users_list_and_search(client, web_app):
         role="platform_engineer",
         manager="Jordan Patel",
     )
+    service.run_worker_cycle(actor="worker.test", worker_id="worker-test")
 
     response = client.get("/users?name=Skyler&linked_provider=linked")
 

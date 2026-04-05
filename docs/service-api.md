@@ -13,10 +13,10 @@ This repository has multiple operator surfaces but one control-plane model. Cont
 The service layer is explicit by design.
 
 - `build_service(...)` in `src/descartes/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
-- `build_service(...)` now also wires the default inline `ProviderActionRunner`, keeping provider action execution behind an internal seam that can later be replaced by a worker-oriented path.
+- `build_service(...)` now also wires the default `ProviderActionRunner`, and the worker runtime uses that same seam for queued provider execution.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
-- Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action staging. Outbound execution still runs inline in the current phase, but now does so through the runner seam.
+- Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action staging. Outbound execution no longer runs inline during sync in this phase.
 - Return values are internal Python payloads for templates, CLI serialization, and route handlers. They are not versioned external contracts.
 
 Common behavior:
@@ -45,7 +45,7 @@ build_service(...)
     -> SQLite store
     -> mock provisioner
     -> provider connectors
-    -> inline provider action runner
+    -> provider action runner
 ```
 
 This organization keeps domain rules, persistence, and provider concerns behind a single application boundary. It also allows the CLI, UI, and `/api/v1` to share reconciliation behavior, audit behavior, and read-model generation without route-specific branching.
@@ -81,9 +81,10 @@ Bootstrap:
 
 | Method | Purpose | Key outputs | Notable side effects |
 | --- | --- | --- | --- |
-| `sync_provider(...)` | Run inbound sync, outbound sync, or both for one provider. | Summary dict including `provider` plus `inbound` and or `outbound` sections. | Inbound sync links identities, merges authority-controlled fields, replaces provider-sourced relationships and memberships, and recalculates drift. Outbound sync stages provider actions, processes the action queue, updates projection bindings, recalculates drift, and emits sync and provider-action audit events. |
+| `sync_provider(...)` | Run inbound sync, outbound sync, or both for one provider. | Summary dict including `provider` plus `inbound` and or `outbound` sections. | Inbound sync links identities, merges authority-controlled fields, replaces provider-sourced relationships and memberships, and recalculates drift. Outbound sync stages provider actions, refreshes projection bindings, recalculates drift, and emits sync and provider-action audit events without executing queued actions inline. |
 | `sync_all_providers(...)` | Run `sync_provider(...)` for each configured connector. | `{"providers": [<summary>, ...]}` sorted by provider id. | Repeats the same sync behavior for every enabled provider. |
-| `list_sync_status()` | Return the consolidated sync and drift read model. | `connector_health`, `sync_states`, `provider_action_backlog`, `provider_actions`, `drift_records`, and `open_drift_count`. | Read-only. |
+| `run_worker_cycle(...)` | Run one worker pass against queued outbound actions. | `{"status": ..., "worker_id": ..., "run_id": ..., "providers": [...]}`. | Claims eligible provider actions, executes queued outbound work, emits worker audit events, updates worker state, and refreshes projection and drift state as follow-on work completes. |
+| `list_sync_status()` | Return the consolidated sync and drift read model. | `connector_health`, `sync_states`, `worker_states`, `provider_action_backlog`, `provider_actions`, `drift_records`, and `open_drift_count`. | Read-only. |
 | `list_connector_health()` | Return live connector health summaries for enabled providers. | List of connector health dicts. | Read-only aside from connector health probes. |
 
 ### Read and lookup methods
@@ -140,6 +141,6 @@ Bootstrap:
 ## Future work
 
 - Split the service if reconciliation, projection, or operator read models outgrow a single application boundary.
-- Replace the default inline provider action runner with a worker-oriented implementation once Phase 1 introduces a dedicated worker runtime.
+- Add scheduled maintenance around the existing service methods for break-glass expiry and recurring reconciliation.
 - Keep public HTTP contracts narrower than this internal method surface.
 - Add deeper typed response objects only if that reduces ambiguity without duplicating the current service boundary.

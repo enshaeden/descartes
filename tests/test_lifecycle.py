@@ -25,7 +25,7 @@ def test_create_user_provisions_baseline_access_and_logs_audit(service):
     assert {event["event_type"] for event in events} >= {
         "USER_CREATED",
         "ACCESS_GRANTED",
-        "PROVIDER_ACTION_RESULT",
+        "PROVIDER_ACTION_QUEUED",
     }
 
 

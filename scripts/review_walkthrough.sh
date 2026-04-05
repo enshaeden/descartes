@@ -37,7 +37,14 @@ python3 -m descartes sync-provider \
   --direction outbound \
   --actor sync.operator
 
+python3 -m descartes.worker \
+  --db-path "${DB_PATH}" \
+  --provider okta \
+  --once \
+  --actor worker.runtime
+
 python3 -m descartes show-sync-status --db-path "${DB_PATH}"
+python3 -m descartes show-user --db-path "${DB_PATH}" --user-id u2001
 
 python3 -m descartes terminate-user \
   --db-path "${DB_PATH}" \

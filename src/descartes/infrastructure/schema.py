@@ -184,6 +184,19 @@ class SqliteSchemaManager:
                 PRIMARY KEY (provider_id, direction)
             );
 
+            CREATE TABLE IF NOT EXISTS worker_states (
+                worker_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL CHECK (status IN ('idle', 'running', 'success', 'failed')),
+                last_started_at TEXT,
+                last_completed_at TEXT,
+                last_success_at TEXT,
+                last_heartbeat_at TEXT,
+                claimed_action_count INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                run_id TEXT,
+                details_json TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS drift_records (
                 drift_id TEXT PRIMARY KEY,
                 provider_id TEXT NOT NULL CHECK (provider_id IN ('okta', 'entra')),

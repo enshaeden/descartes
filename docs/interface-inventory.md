@@ -56,6 +56,11 @@ CLI runtime notes:
 - Root and subcommands accept `--db-path` and `--config-dir`.
 - Commands print JSON to stdout.
 
+Background runtime note:
+
+- `descartes-worker` and `python3 -m descartes.worker` run the separate outbound worker introduced in Phase 1.
+- The worker is not part of the main `descartes` subcommand tree, but it is now a supported local runtime for processing staged provider actions.
+
 ### CLI command surface
 
 | Command | Purpose | Key inputs | Output shape | Related service methods |

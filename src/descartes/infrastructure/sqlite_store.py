@@ -41,6 +41,7 @@ from descartes.domain.models import (
     UserStatus,
 )
 from descartes.infrastructure.schema import SqliteSchemaManager
+from descartes.runtime import WorkerRunStatus, WorkerStateRecord
 
 
 def _serialize_timestamp(value: datetime | None) -> str | None:
@@ -889,6 +890,57 @@ class SqliteStateStore:
         ).fetchall()
         return [self._sync_state_from_row(row) for row in rows]
 
+    def upsert_worker_state(self, worker_state: WorkerStateRecord) -> None:
+        """Create or update worker runtime status."""
+        self.connection.execute(
+            """
+            INSERT INTO worker_states (
+                worker_id,
+                status,
+                last_started_at,
+                last_completed_at,
+                last_success_at,
+                last_heartbeat_at,
+                claimed_action_count,
+                last_error,
+                run_id,
+                details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(worker_id) DO UPDATE SET
+                status = excluded.status,
+                last_started_at = excluded.last_started_at,
+                last_completed_at = excluded.last_completed_at,
+                last_success_at = excluded.last_success_at,
+                last_heartbeat_at = excluded.last_heartbeat_at,
+                claimed_action_count = excluded.claimed_action_count,
+                last_error = excluded.last_error,
+                run_id = excluded.run_id,
+                details_json = excluded.details_json
+            """,
+            (
+                worker_state.worker_id,
+                worker_state.status.value,
+                _serialize_timestamp(worker_state.last_started_at),
+                _serialize_timestamp(worker_state.last_completed_at),
+                _serialize_timestamp(worker_state.last_success_at),
+                _serialize_timestamp(worker_state.last_heartbeat_at),
+                worker_state.claimed_action_count,
+                worker_state.last_error,
+                worker_state.run_id,
+                _serialize_mapping(worker_state.details),
+            ),
+        )
+
+    def list_worker_states(self) -> list[WorkerStateRecord]:
+        """Return worker runtime status records."""
+        rows = self.connection.execute(
+            """
+            SELECT * FROM worker_states
+            ORDER BY worker_id
+            """
+        ).fetchall()
+        return [self._worker_state_from_row(row) for row in rows]
+
     def upsert_drift_record(self, record: DriftRecord) -> None:
         """Create or update a drift record."""
         self.connection.execute(
@@ -1168,6 +1220,98 @@ class SqliteStateStore:
         ).fetchone()
         return self._provider_action_from_row(row) if row else None
 
+    def claim_provider_actions(
+        self,
+        *,
+        provider_id: ProviderId,
+        action_types: tuple[ProviderActionType, ...],
+        occurred_at: datetime,
+        run_id: str,
+        limit: int,
+        force_retry: bool,
+        stale_processing_after: datetime,
+    ) -> list[ProviderActionRecord]:
+        """Atomically claim eligible provider actions for worker execution."""
+        if limit <= 0 or not action_types:
+            return []
+        placeholders = ", ".join("?" for _ in action_types)
+        retry_clause = (
+            "OR (status = ?)"
+            if force_retry
+            else "OR (status = ? AND (next_attempt_at IS NULL OR next_attempt_at <= ?))"
+        )
+        parameters: list[object] = [provider_id.value, *(action_type.value for action_type in action_types)]
+        parameters.extend((ProviderActionStatus.PENDING.value, ProviderActionStatus.RETRY_SCHEDULED.value))
+        if not force_retry:
+            parameters.append(occurred_at.isoformat())
+        parameters.extend((ProviderActionStatus.PROCESSING.value, stale_processing_after.isoformat(), limit))
+        rows = self.connection.execute(
+            f"""
+            SELECT * FROM provider_action_outbox
+            WHERE provider_id = ?
+              AND action_type IN ({placeholders})
+              AND (
+                status = ?
+                {retry_clause}
+                OR (status = ? AND COALESCE(last_attempted_at, created_at) <= ?)
+              )
+            ORDER BY COALESCE(next_attempt_at, created_at), action_id
+            LIMIT ?
+            """,
+            tuple(parameters),
+        ).fetchall()
+        claimed: list[ProviderActionRecord] = []
+        for row in rows:
+            action = self._provider_action_from_row(row)
+            updated = ProviderActionRecord(
+                action_id=action.action_id,
+                provider_id=action.provider_id,
+                action_type=action.action_type,
+                idempotency_key=action.idempotency_key,
+                subject_id=action.subject_id,
+                correlation_id=run_id,
+                status=ProviderActionStatus.PROCESSING,
+                attempt_count=action.attempt_count,
+                payload=action.payload,
+                external_id=action.external_id,
+                next_attempt_at=action.next_attempt_at,
+                last_attempted_at=occurred_at,
+                last_error=action.last_error,
+                created_at=action.created_at,
+                updated_at=occurred_at,
+            )
+            result = self.connection.execute(
+                """
+                UPDATE provider_action_outbox
+                SET correlation_id = ?,
+                    status = ?,
+                    last_attempted_at = ?,
+                    updated_at = ?
+                WHERE action_id = ?
+                  AND (
+                    status = ?
+                    OR (status = ? AND (? = 1 OR next_attempt_at IS NULL OR next_attempt_at <= ?))
+                    OR (status = ? AND COALESCE(last_attempted_at, created_at) <= ?)
+                  )
+                """,
+                (
+                    run_id,
+                    ProviderActionStatus.PROCESSING.value,
+                    occurred_at.isoformat(),
+                    occurred_at.isoformat(),
+                    action.action_id,
+                    ProviderActionStatus.PENDING.value,
+                    ProviderActionStatus.RETRY_SCHEDULED.value,
+                    1 if force_retry else 0,
+                    occurred_at.isoformat(),
+                    ProviderActionStatus.PROCESSING.value,
+                    stale_processing_after.isoformat(),
+                ),
+            )
+            if result.rowcount == 1:
+                claimed.append(updated)
+        return claimed
+
     def list_provider_actions(
         self,
         *,
@@ -1346,6 +1490,21 @@ class SqliteStateStore:
             last_completed_at=_deserialize_timestamp(row["last_completed_at"]),
             last_success_at=_deserialize_timestamp(row["last_success_at"]),
             cursor=row["cursor"],
+            last_error=row["last_error"],
+            run_id=row["run_id"],
+            details=_deserialize_mapping(row["details_json"]),
+        )
+
+    @staticmethod
+    def _worker_state_from_row(row: sqlite3.Row) -> WorkerStateRecord:
+        return WorkerStateRecord(
+            worker_id=row["worker_id"],
+            status=WorkerRunStatus(row["status"]),
+            last_started_at=_deserialize_timestamp(row["last_started_at"]),
+            last_completed_at=_deserialize_timestamp(row["last_completed_at"]),
+            last_success_at=_deserialize_timestamp(row["last_success_at"]),
+            last_heartbeat_at=_deserialize_timestamp(row["last_heartbeat_at"]),
+            claimed_action_count=int(row["claimed_action_count"]),
             last_error=row["last_error"],
             run_id=row["run_id"],
             details=_deserialize_mapping(row["details_json"]),

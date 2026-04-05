@@ -165,7 +165,7 @@ Why:
 Tradeoffs:
 
 - The service owns another persistence concern.
-- Queue processing still runs inline during sync.
+- Phase 1 adds a separate worker runtime, which introduces another operational role to run during local review.
 
 ### Decision 10: Keep audit evidence append-only and tamper-evident
 
@@ -241,7 +241,6 @@ Read this file after the README when reviewing system shape or evaluating whethe
 
 ## Future work
 
-- Separate background execution from request- or command-triggered sync work. Phase 0 now adds an internal provider action runner seam without enabling a separate worker yet.
-- Introduce scheduled maintenance around existing service methods instead of relying on manual expiry and sync invocation.
+- Add scheduling around the existing service seams so break-glass expiry and recurring reconciliation no longer require explicit operator invocation.
 - Introduce a more formal migration workflow now that schema initialization is separated from the main store implementation.
 - Broaden projection only when a concrete provider use case justifies additional complexity.

@@ -40,6 +40,7 @@ def test_outbound_sync_projects_role_and_permission_memberships(service):
         manager="Taylor Morgan",
         actor="test.setup",
     )
+    service.run_worker_cycle(actor="worker.test", worker_id="worker-test")
 
     state = service.get_user_state("u8101")
     okta_link = next(link for link in state["linked_identities"] if link["provider"] == "okta")
@@ -209,6 +210,7 @@ def test_inbound_then_outbound_sync_tracks_and_resolves_drift(service):
         manager="Taylor Morgan",
         actor="test.setup",
     )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
     okta_connector = service.connectors[ProviderId.OKTA]
     state = service.get_user_state("u8301")
     okta_link = next(link for link in state["linked_identities"] if link["provider"] == "okta")
@@ -228,6 +230,7 @@ def test_inbound_then_outbound_sync_tracks_and_resolves_drift(service):
     assert any("okta-g-role-iam-analyst" == drift["entity_id"] for drift in open_drift)
 
     service.sync_provider(provider_id="okta", direction="outbound", actor="test.sync")
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
     state_after_reconcile = service.get_user_state("u8301")
 
     assert okta_link["external_id"] in okta_connector.list_group_members("okta-g-role-iam-analyst")
@@ -263,9 +266,32 @@ def test_outbound_sync_summary_preserves_stage_and_process_counts(service):
     outbound = result["outbound"]
 
     assert outbound["status"] == "success"
-    assert outbound["staged_group_actions"] >= 1
-    assert outbound["processed_group_actions"] >= 1
+    assert outbound["staged_user_actions"] >= 1
+    assert outbound["staged_group_actions"] == 0
+    assert outbound["processed_user_actions"] == 0
+    assert outbound["processed_group_actions"] == 0
     assert "run_id" in outbound
+
+
+def test_lifecycle_mutation_stages_actions_until_worker_executes(service):
+    service.create_user(
+        user_id="u8351",
+        name="Staged User",
+        email="staged.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+
+    staged_state = service.get_user_state("u8351")
+    assert not staged_state["linked_identities"]
+    assert any(action["status"] == "pending" for action in staged_state["provider_actions"])
+
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+
+    processed_state = service.get_user_state("u8351")
+    assert any(link["provider"] == "okta" for link in processed_state["linked_identities"])
 
 
 def test_provider_action_outbox_retries_transient_failures(service, monkeypatch):
@@ -300,15 +326,18 @@ def test_provider_action_outbox_retries_transient_failures(service, monkeypatch)
         actor="test.setup",
     )
 
-    actions = service.store.list_provider_actions(
-        provider_id=ProviderId.OKTA,
-        subject_id="u8401",
-    )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    actions = service.store.list_provider_actions(provider_id=ProviderId.OKTA, subject_id="u8401")
     upsert_action = next(action for action in actions if action.action_type.value == "upsert_user")
     assert upsert_action.status.value == "retry_scheduled"
     assert upsert_action.attempt_count == 1
 
-    service.sync_provider(provider_id="okta", direction="outbound", actor="test.sync")
+    service.run_worker_cycle(
+        provider_id="okta",
+        actor="worker.test",
+        worker_id="worker-test",
+        occurred_at=upsert_action.next_attempt_at,
+    )
 
     refreshed = service.store.list_provider_actions(
         provider_id=ProviderId.OKTA,
@@ -317,3 +346,27 @@ def test_provider_action_outbox_retries_transient_failures(service, monkeypatch)
     completed_action = next(action for action in refreshed if action.action_type.value == "upsert_user")
     assert completed_action.status.value == "succeeded"
     assert completed_action.attempt_count == 2
+
+
+def test_worker_cycle_records_worker_state_and_prevents_duplicate_reprocessing(service):
+    service.create_user(
+        user_id="u8402",
+        name="Worker State User",
+        email="worker.state.user@example.com",
+        department="Identity",
+        role="iam_analyst",
+        manager="Taylor Morgan",
+        actor="test.setup",
+    )
+
+    first_run = service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    second_run = service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
+    sync_status = service.list_sync_status()
+    worker_state = next(state for state in sync_status["worker_states"] if state["worker_id"] == "worker-test")
+    user_actions = service.store.list_provider_actions(provider_id=ProviderId.OKTA, subject_id="u8402")
+
+    assert first_run["providers"][0]["processed_user_actions"] >= 1
+    assert second_run["providers"][0]["processed_user_actions"] == 0
+    assert worker_state["status"] == "success"
+    assert worker_state["run_id"] == second_run["run_id"]
+    assert any(action.status.value == "succeeded" for action in user_actions)

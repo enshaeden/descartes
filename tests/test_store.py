@@ -116,6 +116,7 @@ def test_schema_initialization_adds_canonical_iam_tables(config_dir, database_pa
         "resources",
         "relationship_tuples",
         "sync_states",
+        "worker_states",
         "drift_records",
         "provider_projection_bindings",
         "provider_action_outbox",
@@ -133,6 +134,7 @@ def test_store_lookup_methods_return_provider_actions_and_drift_records(config_d
         manager="Taylor Morgan",
         actor="test.setup",
     )
+    service.run_worker_cycle(provider_id="okta", actor="worker.test", worker_id="worker-test")
     okta_connector = service.connectors[ProviderId.OKTA]
     okta_connector.reconcile_group_memberships(
         group_external_id="okta-g-role-iam-analyst",

@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 0 of the next-stage roadmap adds internal seams for worker execution, scheduled maintenance, request principal resolution, and schema management so the repository can evolve toward a service-shaped proof of concept without overclaiming that those runtime roles are fully implemented yet.
+Phase 1 of the next-stage roadmap separates outbound provider execution from interactive sync by adding a SQLite-backed worker runtime. Sync now stages durable provider actions and updates control-plane read models, while queued outbound work is consumed through the worker path.
 
 ## What Problem It Models
 
@@ -44,7 +44,7 @@ python3 -m pip install -e ".[dev]"
 python3 -m descartes init-db --db-path state/review.db
 ```
 
-After `pip install -e`, the `descartes` and `descartes-web` console scripts are also available. The walkthrough below uses `python3 -m descartes` to keep the invocation path explicit.
+After `pip install -e`, the `descartes`, `descartes-web`, and `descartes-worker` console scripts are also available. The walkthrough below keeps the invocation path explicit with `python3 -m ...`.
 
 Create a canonical user and inspect the baseline access derived from role policy:
 
@@ -84,7 +84,7 @@ python3 -m descartes show-user --db-path state/review.db --user-id u2001
 
 Reviewer takeaway: emergency elevation appears as a distinct time-bound grant source alongside baseline access.
 
-Project the current state to a provider and inspect sync visibility:
+Stage outbound work, then process it through the worker runtime:
 
 ```bash
 python3 -m descartes sync-provider \
@@ -93,11 +93,17 @@ python3 -m descartes sync-provider \
   --direction outbound \
   --actor sync.operator
 
+python3 -m descartes.worker \
+  --db-path state/review.db \
+  --provider okta \
+  --once \
+  --actor worker.runtime
+
 python3 -m descartes show-sync-status --db-path state/review.db
 python3 -m descartes show-user --db-path state/review.db --user-id u2001
 ```
 
-Reviewer takeaway: the sync and user views expose provider actions, projection bindings, and drift-related state even though provider processing still runs inline.
+Reviewer takeaway: outbound sync now stages queue work, and the worker runtime performs provider side effects while keeping backlog, worker state, projection bindings, and drift-related state visible.
 
 Terminate the user, inspect the resulting lifecycle state, then reactivate and verify the evidence chain:
 
@@ -120,7 +126,7 @@ python3 -m descartes show-audit --db-path state/review.db --limit 20
 python3 -m descartes verify-audit --db-path state/review.db
 ```
 
-Reviewer takeaway: lifecycle changes produce additional provider actions and audit events that remain visible in the user and audit views.
+Reviewer takeaway: lifecycle changes continue to stage provider actions, and the resulting queue and audit evidence remain visible in the user and sync views.
 
 If you prefer a browser view after running the walkthrough:
 
@@ -146,11 +152,11 @@ The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/re
 
 - SQLite is used as a single-node canonical store. This is not a distributed or multi-operator deployment target.
 - Okta and Entra connectors are fake local adapters. They are present to exercise reconciliation logic, not to represent live provider integration.
-- Provider work is durable and retryable, but queue processing still runs inline during sync instead of in a separate worker.
+- Provider work is durable and retryable, and outbound execution now runs through a separate SQLite-backed worker runtime.
 - Break-glass expiry is operator-triggered through `expire-access`; there is no background scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
-- Phase 0 adds internal seams for a future worker, scheduler, request principal resolver, and formal migration workflow, but those seams do not change the current runtime behavior yet.
+- The worker is single-process and SQLite-backed in this phase. There is no external queue, multi-worker coordination layer, or HA scheduling/runtime model yet.
 
 ## Validation
 

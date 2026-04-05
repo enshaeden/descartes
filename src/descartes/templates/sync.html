@@ -3,6 +3,7 @@
 {% block header_actions %}
   <a class="action-link" href="#sync-actions">Run sync</a>
   <a class="action-link" href="#sync-health">Connector health</a>
+  <a class="action-link" href="#sync-workers">Workers</a>
   <a class="action-link" href="#sync-drift">Drift</a>
 {% endblock %}
 
@@ -17,6 +18,11 @@
       <span>Sync states</span>
       <strong>{{ sync_status.sync_states|length }}</strong>
       <p class="metric-note">Recorded provider-direction pairs.</p>
+    </article>
+    <article class="metric-card">
+      <span>Workers</span>
+      <strong>{{ sync_status.worker_states|length }}</strong>
+      <p class="metric-note">Recorded worker runtimes.</p>
     </article>
     <article class="metric-card">
       <span>Queued actions</span>
@@ -94,6 +100,41 @@
                 {% else %}
                   <tr>
                     <td colspan="5"><div class="empty-state">No sync state recorded yet.</div></td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-heading" id="sync-workers">
+            <h3>Worker state</h3>
+            <p>Last recorded worker status and claimed action count.</p>
+          </div>
+          <div class="table-wrap dense-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Status</th>
+                  <th>Claimed</th>
+                  <th>Last success</th>
+                  <th>Last error</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for worker in sync_status.worker_states %}
+                  <tr>
+                    <td>{{ worker.worker_id }}</td>
+                    <td><span class="status-pill status-{{ worker.status }}">{{ worker.status }}</span></td>
+                    <td>{{ worker.claimed_action_count }}</td>
+                    <td>{{ worker.last_success_at or "n/a" }}</td>
+                    <td>{{ worker.last_error or "n/a" }}</td>
+                  </tr>
+                {% else %}
+                  <tr>
+                    <td colspan="5"><div class="empty-state">No worker runs recorded yet.</div></td>
                   </tr>
                 {% endfor %}
               </tbody>
