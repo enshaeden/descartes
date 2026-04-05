@@ -59,7 +59,9 @@ CLI runtime notes:
 Background runtime note:
 
 - `descartes-worker` and `python3 -m descartes.worker` run the separate outbound worker introduced in Phase 1.
+- `descartes-scheduler` and `python3 -m descartes.scheduler` run the scheduled maintenance loop introduced in Phase 2.
 - The worker is not part of the main `descartes` subcommand tree, but it is now a supported local runtime for processing staged provider actions.
+- The scheduler is also outside the main `descartes` subcommand tree and currently automates only break-glass expiry plus recurring provider reconciliation.
 
 ### CLI command surface
 

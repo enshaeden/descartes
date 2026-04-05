@@ -2,7 +2,7 @@
 
 ## What this is
 
-This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0 and the worker runtime introduced in Phase 1.
+This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0, the worker runtime introduced in Phase 1, and the scheduler runtime introduced in Phase 2.
 
 This is not a statement that every runtime described here already exists as an executable process today.
 
@@ -13,7 +13,7 @@ Today, Descartes still runs as a local, inspectable control plane:
 - the Flask app serves the server-rendered UI and `/api/v1`
 - the CLI and web app both call the same in-process `IdentityLifecycleService`
 - provider action staging is durable in SQLite, and outbound provider execution now runs through a dedicated worker runtime
-- break-glass expiry still runs through explicit operator invocation of `expire_access`
+- break-glass expiry can now run through the scheduler runtime, while the manual `expire_access` path remains available
 - web and API mutations still run in trusted local-review mode with no real authentication or authorization enforcement
 
 Current runtime seams include:
@@ -72,8 +72,9 @@ Expected boundaries:
 
 Phase status:
 
-- target role documented in Phase 0
-- scheduled execution introduced in Phase 2
+- implemented in Phase 2 as `python -m descartes.scheduler` and `descartes-scheduler`
+- currently automates break-glass expiry and recurring reconciliation only
+- records outcomes through the existing audit and sync surfaces instead of a separate scheduler state store
 
 ## Phase alignment
 
@@ -86,6 +87,7 @@ Phase status:
 ### Phase 2
 
 - add scheduled maintenance execution for break-glass expiry and recurring reconciliation
+- keep the scheduler surface small and local
 
 ## Local review versus later modes
 
@@ -95,4 +97,4 @@ The repository should keep a clear distinction between modes:
 - fake provider mode: current provider behavior for tests and offline review
 - real integration mode: later narrow live provider support behind the same connector and queue boundaries
 
-Phase 1 changes only the outbound execution path. Scheduler automation, live provider integration, and real operator auth are still deferred to later phases.
+Phase 2 adds scheduler automation, but live provider integration and real operator auth are still deferred to later phases.

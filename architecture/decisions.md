@@ -234,13 +234,12 @@ Read this file after the README when reviewing system shape or evaluating whethe
 
 - Okta and Entra connectors are fake local adapters. Live provider integration is intentionally out of scope here.
 - Sync is polling-driven. Webhook ingestion is not implemented.
-- Automatic expiry cleanup does not run in the background.
+- Phase 2 adds a small internal scheduler runtime for expiry and recurring reconciliation, but it is still a single-process local loop rather than a distributed scheduler.
 - There is no standalone migration framework beyond the current schema initialization path.
 - Projection currently targets group membership only.
 - The local runtime avoids external credentials and services, which keeps behavior deterministic but narrows deployment realism.
 
 ## Future work
 
-- Add scheduling around the existing service seams so break-glass expiry and recurring reconciliation no longer require explicit operator invocation.
 - Introduce a more formal migration workflow now that schema initialization is separated from the main store implementation.
 - Broaden projection only when a concrete provider use case justifies additional complexity.

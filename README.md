@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 1 of the next-stage roadmap separates outbound provider execution from interactive sync by adding a SQLite-backed worker runtime. Sync now stages durable provider actions and updates control-plane read models, while queued outbound work is consumed through the worker path.
+Phase 2 of the next-stage roadmap adds a small scheduler runtime on top of the worker split. Sync still stages durable provider actions, the worker still executes queued outbound work, and the scheduler now automates break-glass expiry plus recurring reconciliation without claiming broader production readiness.
 
 ## What Problem It Models
 
@@ -138,6 +138,17 @@ Inspect `/users/u2001`, `/sync`, and `/audit`.
 
 The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh).
 
+To exercise the scheduler runtime directly against the same review database:
+
+```bash
+python3 -m descartes.scheduler \
+  --db-path state/review.db \
+  --once \
+  --actor scheduler.runtime
+```
+
+Reviewer takeaway: scheduled maintenance now runs through the same application service and shows up in existing audit and sync surfaces. The scheduler does not replace the separate worker runtime; outbound queued actions still require the worker to execute them.
+
 ## Repository Map
 
 - `src/descartes/domain/`: immutable domain types, IAM configuration types, and access validation rules.
@@ -153,10 +164,10 @@ The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/re
 - SQLite is used as a single-node canonical store. This is not a distributed or multi-operator deployment target.
 - Okta and Entra connectors are fake local adapters. They are present to exercise reconciliation logic, not to represent live provider integration.
 - Provider work is durable and retryable, and outbound execution now runs through a separate SQLite-backed worker runtime.
-- Break-glass expiry is operator-triggered through `expire-access`; there is no background scheduler.
+- Break-glass expiry and recurring provider reconciliation can now run through a simple scheduler runtime, but it remains a single-process internal loop rather than a distributed or HA scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
-- The worker is single-process and SQLite-backed in this phase. There is no external queue, multi-worker coordination layer, or HA scheduling/runtime model yet.
+- The worker and scheduler are still separate local runtimes. The scheduler does not execute queued outbound provider actions itself, and there is still no external queue, multi-worker coordination layer, or HA runtime model.
 
 ## Validation
 

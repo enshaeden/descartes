@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from descartes.application.authorization import AuthorizationEngine
@@ -46,7 +47,12 @@ from descartes.domain.models import (
 )
 from descartes.domain.rbac import RbacCatalog
 from descartes.logging_utils import log_structured
-from descartes.runtime import WorkerRunStatus, WorkerStateRecord
+from descartes.runtime import (
+    SCHEDULED_OPERATION_SEAMS,
+    ScheduledOperationSeam,
+    WorkerRunStatus,
+    WorkerStateRecord,
+)
 
 
 _MISSING = object()
@@ -614,6 +620,91 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
             raise
+
+    def run_scheduler_cycle(
+        self,
+        *,
+        actor: str = "scheduler",
+        scheduler_id: str = "descartes-scheduler",
+        occurred_at: datetime | None = None,
+        run_expire_access: bool = True,
+        run_provider_sync: bool = True,
+    ) -> dict[str, object]:
+        """Run one scheduled maintenance cycle through the existing service seams."""
+        timestamp = occurred_at or self._utcnow()
+        run_id = self._scheduler_run_id(scheduler_id, timestamp)
+        failures: list[dict[str, str]] = []
+        jobs: list[dict[str, object]] = []
+        available_jobs = {seam.operation_id: seam for seam in SCHEDULED_OPERATION_SEAMS}
+        enabled_jobs = [
+            operation_id
+            for operation_id, enabled in (
+                ("expire_break_glass", run_expire_access),
+                ("reconcile_providers", run_provider_sync),
+            )
+            if enabled
+        ]
+        self.store.append_audit_event(
+            event_type="SCHEDULER_RUN_STARTED",
+            actor=actor,
+            subject_id=scheduler_id,
+            payload={
+                "scheduler_id": scheduler_id,
+                "run_id": run_id,
+                "jobs": enabled_jobs,
+            },
+            occurred_at=timestamp,
+        )
+
+        if run_expire_access:
+            jobs.append(
+                self._run_scheduled_operation(
+                    actor=actor,
+                    scheduler_id=scheduler_id,
+                    run_id=run_id,
+                    occurred_at=timestamp,
+                    seam=available_jobs["expire_break_glass"],
+                    operation=lambda: self.expire_access(actor=actor, occurred_at=timestamp),
+                    failures=failures,
+                )
+            )
+        if run_provider_sync:
+            jobs.append(
+                self._run_scheduled_operation(
+                    actor=actor,
+                    scheduler_id=scheduler_id,
+                    run_id=run_id,
+                    occurred_at=timestamp,
+                    seam=available_jobs["reconcile_providers"],
+                    operation=lambda: self.sync_all_providers(actor=actor, occurred_at=timestamp),
+                    failures=failures,
+                )
+            )
+
+        result = {
+            "status": "failed" if failures else "success",
+            "scheduler_id": scheduler_id,
+            "run_id": run_id,
+            "jobs": jobs,
+            "failure_count": len(failures),
+        }
+        self.store.append_audit_event(
+            event_type="SCHEDULER_RUN_FAILED" if failures else "SCHEDULER_RUN_COMPLETED",
+            actor=actor,
+            subject_id=scheduler_id,
+            payload=result,
+            occurred_at=timestamp,
+        )
+        log_structured(
+            self.logger,
+            "scheduler_cycle_completed",
+            actor=actor,
+            scheduler_id=scheduler_id,
+            run_id=run_id,
+            job_count=len(jobs),
+            failure_count=len(failures),
+        )
+        return result
 
     def list_sync_status(self) -> dict[str, object]:
         """Return connector health, sync state, and drift summaries."""
@@ -3368,6 +3459,76 @@ class IdentityLifecycleService:
             )
         )
 
+    def _run_scheduled_operation(
+        self,
+        *,
+        actor: str,
+        scheduler_id: str,
+        run_id: str,
+        occurred_at: datetime,
+        seam: ScheduledOperationSeam,
+        operation: Callable[[], dict[str, object]],
+        failures: list[dict[str, str]],
+    ) -> dict[str, object]:
+        try:
+            result = operation()
+        except Exception as exc:
+            payload = {
+                "operation_id": seam.operation_id,
+                "service_method": seam.service_method,
+                "status": "failed",
+                "error": str(exc),
+            }
+            failures.append({"operation_id": seam.operation_id, "error": str(exc)})
+            self.store.append_audit_event(
+                event_type="SCHEDULER_JOB_FAILED",
+                actor=actor,
+                subject_id=scheduler_id,
+                payload={
+                    "scheduler_id": scheduler_id,
+                    "run_id": run_id,
+                    **payload,
+                },
+                occurred_at=occurred_at,
+            )
+            log_structured(
+                self.logger,
+                "scheduler_job_failed",
+                actor=actor,
+                scheduler_id=scheduler_id,
+                run_id=run_id,
+                operation_id=seam.operation_id,
+                error=str(exc),
+            )
+            return payload
+
+        payload = {
+            "operation_id": seam.operation_id,
+            "service_method": seam.service_method,
+            "status": "success",
+            "result": result,
+        }
+        self.store.append_audit_event(
+            event_type="SCHEDULER_JOB_COMPLETED",
+            actor=actor,
+            subject_id=scheduler_id,
+            payload={
+                "scheduler_id": scheduler_id,
+                "run_id": run_id,
+                **payload,
+            },
+            occurred_at=occurred_at,
+        )
+        log_structured(
+            self.logger,
+            "scheduler_job_completed",
+            actor=actor,
+            scheduler_id=scheduler_id,
+            run_id=run_id,
+            operation_id=seam.operation_id,
+        )
+        return payload
+
     def _reconcile_role_access(
         self,
         *,
@@ -4152,6 +4313,10 @@ class IdentityLifecycleService:
     @staticmethod
     def _worker_run_id(worker_id: str, occurred_at: datetime) -> str:
         return f"{worker_id}:{occurred_at.isoformat()}"
+
+    @staticmethod
+    def _scheduler_run_id(scheduler_id: str, occurred_at: datetime) -> str:
+        return f"{scheduler_id}:{occurred_at.isoformat()}"
 
     @staticmethod
     def _permission_sort_key(permission: PermissionGrant) -> tuple[str, str, str, str]:

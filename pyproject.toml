@@ -22,6 +22,7 @@ dev = [
 descartes = "descartes.cli:main"
 descartes-web = "descartes.web:main"
 descartes-worker = "descartes.worker:main"
+descartes-scheduler = "descartes.scheduler:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

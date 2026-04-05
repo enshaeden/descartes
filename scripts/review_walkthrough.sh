@@ -46,6 +46,11 @@ python3 -m descartes.worker \
 python3 -m descartes show-sync-status --db-path "${DB_PATH}"
 python3 -m descartes show-user --db-path "${DB_PATH}" --user-id u2001
 
+python3 -m descartes.scheduler \
+  --db-path "${DB_PATH}" \
+  --once \
+  --actor scheduler.runtime
+
 python3 -m descartes terminate-user \
   --db-path "${DB_PATH}" \
   --user-id u2001 \

@@ -82,6 +82,7 @@ def test_pyproject_exposes_descartes_package_metadata(project_root: Path) -> Non
         "descartes": "descartes.cli:main",
         "descartes-web": "descartes.web:main",
         "descartes-worker": "descartes.worker:main",
+        "descartes-scheduler": "descartes.scheduler:main",
     }
     assert payload["tool"]["setuptools"]["package-data"]["descartes"] == [
         "templates/*.html",

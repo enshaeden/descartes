@@ -23,6 +23,14 @@ class ScheduledOperationSeam:
     service_method: str
     description: str
 
+    def to_dict(self) -> dict[str, str]:
+        """Return a JSON-friendly representation of the scheduled operation seam."""
+        return {
+            "operation_id": self.operation_id,
+            "service_method": self.service_method,
+            "description": self.description,
+        }
+
 
 class WorkerRunStatus(StrEnum):
     """Worker runtime status."""

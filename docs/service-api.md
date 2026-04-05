@@ -17,6 +17,7 @@ The service layer is explicit by design.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
 - Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action staging. Outbound execution no longer runs inline during sync in this phase.
+- Scheduled maintenance uses the same service layer through `run_scheduler_cycle(...)`, which drives existing expiry and sync methods instead of creating a second maintenance stack.
 - Return values are internal Python payloads for templates, CLI serialization, and route handlers. They are not versioned external contracts.
 
 Common behavior:
@@ -84,6 +85,7 @@ Bootstrap:
 | `sync_provider(...)` | Run inbound sync, outbound sync, or both for one provider. | Summary dict including `provider` plus `inbound` and or `outbound` sections. | Inbound sync links identities, merges authority-controlled fields, replaces provider-sourced relationships and memberships, and recalculates drift. Outbound sync stages provider actions, refreshes projection bindings, recalculates drift, and emits sync and provider-action audit events without executing queued actions inline. |
 | `sync_all_providers(...)` | Run `sync_provider(...)` for each configured connector. | `{"providers": [<summary>, ...]}` sorted by provider id. | Repeats the same sync behavior for every enabled provider. |
 | `run_worker_cycle(...)` | Run one worker pass against queued outbound actions. | `{"status": ..., "worker_id": ..., "run_id": ..., "providers": [...]}`. | Claims eligible provider actions, executes queued outbound work, emits worker audit events, updates worker state, and refreshes projection and drift state as follow-on work completes. |
+| `run_scheduler_cycle(...)` | Run one scheduled maintenance pass. | `{"status": ..., "scheduler_id": ..., "run_id": ..., "jobs": [...]}`. | Executes break-glass expiry and or recurring provider reconciliation through existing service methods, emits scheduler audit events, and leaves reconciliation visibility in the existing sync state model. |
 | `list_sync_status()` | Return the consolidated sync and drift read model. | `connector_health`, `sync_states`, `worker_states`, `provider_action_backlog`, `provider_actions`, `drift_records`, and `open_drift_count`. | Read-only. |
 | `list_connector_health()` | Return live connector health summaries for enabled providers. | List of connector health dicts. | Read-only aside from connector health probes. |
 
@@ -136,6 +138,7 @@ Bootstrap:
 - This is an internal API. Method shapes are useful for contributors but are not stable third-party contracts.
 - The service returns UI-friendly and CLI-friendly Python payloads rather than strongly versioned schemas.
 - Reconciliation and sync behavior are centralized here, which keeps interfaces thin but makes this class the main place where behavioral complexity accumulates.
+- Scheduler execution is intentionally small in this phase. It automates expiry and recurring sync, but it does not replace the separate worker runtime for queued outbound actions.
 - `/api/v1` intentionally exposes only part of this surface.
 
 ## Future work
