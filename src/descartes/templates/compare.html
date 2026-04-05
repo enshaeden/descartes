@@ -27,22 +27,22 @@
       <div class="page-grid equal">
         <article class="panel panel-secondary compare-selector-panel">
           <div class="panel-heading">
-            <h3>{{ active_compare_mode.left_label if active_compare_mode else "Left selector" }}</h3>
+            <h3>{{ active_compare_mode.left_label if active_compare_mode else "Primary" }}</h3>
             <p>Use a user, group, or role identifier that matches the selected mode.</p>
           </div>
           <label>
-            <span class="field-label">Left selector</span>
+            <span class="field-label">Primary</span>
             <input list="compare-left-options" name="left_id" value="{{ request.args.get('left_id', '') }}" placeholder="u1001">
           </label>
         </article>
 
         <article class="panel panel-secondary compare-selector-panel">
           <div class="panel-heading">
-            <h3>{{ active_compare_mode.right_label if active_compare_mode else "Right selector" }}</h3>
+            <h3>{{ active_compare_mode.right_label if active_compare_mode else "To be compared with" }}</h3>
             <p>Use the right-side entity for the mode, or leave provider-specific modes to the provider selector.</p>
           </div>
           <label>
-            <span class="field-label">Right selector</span>
+            <span class="field-label">To be compared with</span>
             <input list="compare-right-options" name="right_id" value="{{ request.args.get('right_id', '') }}" placeholder="u1002 or platform_engineer">
           </label>
         </article>

@@ -45,7 +45,6 @@
       <article class="panel">
         <div class="panel-heading">
           <h3>Common workflows</h3>
-          <p>Jump directly into the lookup, investigation, and change flows operators use most often.</p>
         </div>
         <div class="workflow-grid">
           {% for link in workflow_links %}
@@ -98,7 +97,6 @@
       <article class="panel panel-secondary">
         <div class="panel-heading">
           <h3>Backlog summary</h3>
-          <p>Use this to decide whether to open Sync or stay in a lookup workflow.</p>
         </div>
         <ul class="summary-list">
           {% for item in sync_status.provider_action_backlog %}
@@ -119,7 +117,6 @@
         <div class="toolbar">
           <div class="panel-heading">
             <h3>Recent audit summary</h3>
-            <p>Newest evidence without turning Overview into a full audit page.</p>
           </div>
           <a class="text-link" href="{{ url_for('audit_log') }}">Open audit</a>
         </div>
