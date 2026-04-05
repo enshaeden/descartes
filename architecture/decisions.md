@@ -232,7 +232,7 @@ Read this file after the README when reviewing system shape or evaluating whethe
 
 ## Tradeoffs and limitations
 
-- Okta and Entra connectors are fake local adapters. Live provider integration is intentionally out of scope here.
+- Okta and Entra default to fake local adapters. Phase 3 adds one optional live Okta group-membership projection path, but broader live provider coverage is still intentionally out of scope.
 - Sync is polling-driven. Webhook ingestion is not implemented.
 - Phase 2 adds a small internal scheduler runtime for expiry and recurring reconciliation, but it is still a single-process local loop rather than a distributed scheduler.
 - There is no standalone migration framework beyond the current schema initialization path.
@@ -242,4 +242,4 @@ Read this file after the README when reviewing system shape or evaluating whethe
 ## Future work
 
 - Introduce a more formal migration workflow now that schema initialization is separated from the main store implementation.
-- Broaden projection only when a concrete provider use case justifies additional complexity.
+- Broaden live provider support only when a concrete provider use case justifies additional complexity beyond the current Okta group-membership surface.

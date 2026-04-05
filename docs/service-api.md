@@ -18,6 +18,7 @@ The service layer is explicit by design.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
 - Provider sync methods own linking, field authority merges, drift recalculation, projection binding updates, and provider action staging. Outbound execution no longer runs inline during sync in this phase.
 - Scheduled maintenance uses the same service layer through `run_scheduler_cycle(...)`, which drives existing expiry and sync methods instead of creating a second maintenance stack.
+- In real integration mode, the Okta connector can execute queued group membership reconciliation against a live API while the rest of provider behavior stays on the fake local adapters.
 - Return values are internal Python payloads for templates, CLI serialization, and route handlers. They are not versioned external contracts.
 
 Common behavior:
@@ -139,6 +140,7 @@ Bootstrap:
 - The service returns UI-friendly and CLI-friendly Python payloads rather than strongly versioned schemas.
 - Reconciliation and sync behavior are centralized here, which keeps interfaces thin but makes this class the main place where behavioral complexity accumulates.
 - Scheduler execution is intentionally small in this phase. It automates expiry and recurring sync, but it does not replace the separate worker runtime for queued outbound actions.
+- Real provider behavior is intentionally narrow in this phase. Only the Okta group membership reconciliation path can be live, and the rest of provider reads and mutations remain simulated.
 - `/api/v1` intentionally exposes only part of this surface.
 
 ## Future work

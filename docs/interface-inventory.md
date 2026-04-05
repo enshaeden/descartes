@@ -62,6 +62,7 @@ Background runtime note:
 - `descartes-scheduler` and `python3 -m descartes.scheduler` run the scheduled maintenance loop introduced in Phase 2.
 - The worker is not part of the main `descartes` subcommand tree, but it is now a supported local runtime for processing staged provider actions.
 - The scheduler is also outside the main `descartes` subcommand tree and currently automates only break-glass expiry plus recurring provider reconciliation.
+- Phase 3 adds one optional environment-driven live mode for Okta group membership projection, but it does not change the CLI or HTML route inventory.
 
 ### CLI command surface
 

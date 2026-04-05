@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 2 of the next-stage roadmap adds a small scheduler runtime on top of the worker split. Sync still stages durable provider actions, the worker still executes queued outbound work, and the scheduler now automates break-glass expiry plus recurring reconciliation without claiming broader production readiness.
+Phase 3 of the next-stage roadmap adds one narrow real provider path on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, and one optional Okta group-membership projection path can now run against a live API.
 
 ## What Problem It Models
 
@@ -149,6 +149,35 @@ python3 -m descartes.scheduler \
 
 Reviewer takeaway: scheduled maintenance now runs through the same application service and shows up in existing audit and sync surfaces. The scheduler does not replace the separate worker runtime; outbound queued actions still require the worker to execute them.
 
+## Real Integration Mode
+
+Descartes still defaults to local review mode with fake Okta and Entra adapters. Phase 3 adds one optional live path:
+
+- live: Okta outbound group membership projection
+- still fake: Okta inbound sync, Okta user create or deactivate or reactivate operations, and all Entra operations
+
+Enable the narrow live Okta path with environment variables:
+
+```bash
+export DESCARTES_OKTA_GROUP_MEMBERSHIP_MODE=real
+export DESCARTES_OKTA_BASE_URL="https://your-org.okta.com"
+export DESCARTES_OKTA_API_TOKEN="your-okta-api-token"
+export DESCARTES_OKTA_TIMEOUT_SECONDS=10
+```
+
+In this mode:
+
+- queued Okta `reconcile_group_membership` actions run against the live Okta Groups API through the worker runtime
+- projection binding refresh uses live Okta group membership reads
+- rate limits and `5xx` responses are treated as retryable
+- client errors such as `401`, `403`, and `404` are treated as terminal failures
+
+What this mode is not:
+
+- not full Okta CRUD
+- not a production-ready Okta integration
+- not a replacement for the fake adapters used in local review and tests
+
 ## Repository Map
 
 - `src/descartes/domain/`: immutable domain types, IAM configuration types, and access validation rules.
@@ -162,12 +191,13 @@ Reviewer takeaway: scheduled maintenance now runs through the same application s
 ## Deliberate Limits
 
 - SQLite is used as a single-node canonical store. This is not a distributed or multi-operator deployment target.
-- Okta and Entra connectors are fake local adapters. They are present to exercise reconciliation logic, not to represent live provider integration.
+- Okta and Entra default to fake local adapters. Phase 3 adds one optional live Okta surface for outbound group membership projection only.
 - Provider work is durable and retryable, and outbound execution now runs through a separate SQLite-backed worker runtime.
 - Break-glass expiry and recurring provider reconciliation can now run through a simple scheduler runtime, but it remains a single-process internal loop rather than a distributed or HA scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
 - The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
 - The worker and scheduler are still separate local runtimes. The scheduler does not execute queued outbound provider actions itself, and there is still no external queue, multi-worker coordination layer, or HA runtime model.
+- Real integration mode currently uses an Okta API token from the environment and intentionally leaves all non-membership provider behavior in fake or local-review mode.
 
 ## Validation
 

@@ -166,7 +166,7 @@ class InlineProviderActionRunner:
             else:
                 retry_status = (
                     ProviderActionStatus.FAILED
-                    if attempts >= self.max_attempts
+                    if (not result.retryable or attempts >= self.max_attempts)
                     else ProviderActionStatus.RETRY_SCHEDULED
                 )
                 if retry_status == ProviderActionStatus.RETRY_SCHEDULED:

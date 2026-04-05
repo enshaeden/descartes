@@ -636,6 +636,8 @@ class ProviderOperationResult:
     correlation_id: str
     details: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     error: str | None = None
+    retryable: bool = True
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "details", _normalize_attributes(self.details))
@@ -648,6 +650,8 @@ class ProviderOperationResult:
             "external_id": self.external_id,
             "correlation_id": self.correlation_id,
             "error": self.error,
+            "retryable": self.retryable,
+            "error_code": self.error_code,
         }
         if self.details:
             payload["details"] = _metadata_dict(self.details)
