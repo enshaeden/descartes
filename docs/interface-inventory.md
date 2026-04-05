@@ -46,7 +46,7 @@ Boundary notes:
 - Treat the CLI as a supported local automation surface.
 - Treat the HTML routes as implementation detail for the local operator console.
 - Use `/api/v1` for programmatic HTTP integrations instead of scraping or automating HTML form routes.
-- Mutating web and API routes now resolve a request principal through the default local-review resolver before deriving the actor string passed to the service. This does not add auth enforcement yet.
+- The web UI and `/api/v1` now require local Basic auth. `GET` requests require the `reader` role, and mutating requests require the `operator` role.
 
 ## Usage
 
@@ -90,6 +90,7 @@ HTTP route notes:
 - `POST` routes expect HTML form fields rather than JSON.
 - State-changing routes use POST-redirect-GET behavior.
 - State-changing routes require `_csrf_token`.
+- All non-health UI routes require HTTP Basic auth.
 - `/api/v1` routes are documented separately and do not use the browser CSRF flow.
 
 ### Current Flask UI route inventory
@@ -174,7 +175,7 @@ CSRF, redirects, and errors:
 ## Tradeoffs and limitations
 
 - The CLI is the only supported scripted interface in this document. The HTML routes are not intended as long-term machine integration points.
-- The HTML UI uses form posts and redirects because it is a local operator console, not a general API surface.
+- The HTML UI uses form posts, redirects, and local Basic auth because it is a local operator console, not a general API surface.
 - Route stability is intentionally lower for HTML pages than for `/api/v1`.
 - Inventory accuracy matters more than presentation here, so the route tables remain implementation-oriented.
 

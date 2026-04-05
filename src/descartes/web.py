@@ -9,13 +9,17 @@ import os
 import secrets
 from pathlib import Path
 
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, abort, current_app, flash, g, redirect, render_template, request, session, url_for
 
 from descartes.api import create_api_blueprint, json_error_response
 from descartes.bootstrap import build_service
 from descartes.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
 from descartes.domain.exceptions import IdentityLifecycleError, NotFoundError
-from descartes.interfaces.auth import LocalReviewPrincipalResolver, PrincipalResolver
+from descartes.infrastructure.operator_auth_loader import load_local_operator_auth_config
+from descartes.interfaces.auth import (
+    LocalBasicPrincipalResolver,
+    PrincipalResolver,
+)
 from descartes.logging_utils import configure_logging, log_structured
 
 
@@ -42,7 +46,9 @@ def create_app(
     resolved_database_path = database_path or DEFAULT_DB_PATH
     service = build_service(config_dir=resolved_config_dir, database_path=resolved_database_path)
     app.extensions["identity_lifecycle_service"] = service
-    app.extensions["operator_principal_resolver"] = principal_resolver or LocalReviewPrincipalResolver()
+    app.extensions["operator_principal_resolver"] = principal_resolver or LocalBasicPrincipalResolver(
+        load_local_operator_auth_config(resolved_config_dir)
+    )
     app.register_blueprint(create_api_blueprint())
     logger = logging.getLogger("descartes.web")
     navigation = [
@@ -105,15 +111,43 @@ def create_app(
         }
 
     def resolve_request_principal(*, requested_actor: str | None, default_actor: str):
+        cached = getattr(g, "operator_principal", None)
+        if cached is not None:
+            return cached
         resolver = app.extensions.get("operator_principal_resolver")
         if resolver is None:
             raise RuntimeError("operator_principal_resolver is not configured.")
-        return resolver.resolve(
+        principal = resolver.resolve(
             request=request,
             surface="web.ui",
             requested_actor=requested_actor,
             default_actor=default_actor,
         )
+        g.operator_principal = principal
+        return principal
+
+    def require_request_role(required_role: str):
+        principal = resolve_request_principal(requested_actor=None, default_actor="web.ui")
+        if not principal.is_authenticated:
+            return _unauthorized_response(
+                realm=_principal_realm(),
+                is_api=_is_api_request(),
+                message="Authentication is required.",
+            )
+        if required_role not in principal.roles:
+            return _forbidden_response(
+                is_api=_is_api_request(),
+                message=f"Authenticated principal requires the '{required_role}' role.",
+            )
+        return None
+
+    @app.before_request
+    def enforce_operator_auth() -> object | None:
+        """Require authenticated reader access for reads and operator access for mutations."""
+        if request.endpoint == "static" or request.path in {"/healthz", "/api/v1/healthz"}:
+            return None
+        required_role = "reader" if request.method in {"GET", "HEAD", "OPTIONS"} else "operator"
+        return require_request_role(required_role)
 
     @app.before_request
     def validate_csrf() -> None:
@@ -980,6 +1014,64 @@ def _csrf_token() -> str:
         token = secrets.token_urlsafe(32)
         session["_csrf_token"] = token
     return token
+
+
+def _principal_realm() -> str:
+    resolver = current_app.extensions.get("operator_principal_resolver")
+    config = getattr(resolver, "config", None)
+    return getattr(config, "realm", "Descartes")
+
+
+def _unauthorized_response(*, realm: str, is_api: bool, message: str):
+    principal = getattr(g, "operator_principal", None)
+    log_structured(
+        logging.getLogger("descartes.web"),
+        "operator_auth_unauthorized",
+        method=request.method,
+        path=request.path,
+        is_api=is_api,
+        auth_source=getattr(principal, "auth_source", "unknown"),
+        principal_id=getattr(principal, "principal_id", "anonymous"),
+        required_role="reader" if request.method in {"GET", "HEAD", "OPTIONS"} else "operator",
+    )
+    headers = {"WWW-Authenticate": f'Basic realm="{realm}"'}
+    if is_api:
+        response, status = json_error_response(status=401, code="unauthorized", message=message)
+        response.headers.update(headers)
+        return response, status
+    response = render_template(
+        "error.html",
+        page_title="Authentication Required",
+        error_title="Authentication Required",
+        error_message=message,
+    )
+    return response, 401, headers
+
+
+def _forbidden_response(*, is_api: bool, message: str):
+    principal = getattr(g, "operator_principal", None)
+    log_structured(
+        logging.getLogger("descartes.web"),
+        "operator_auth_forbidden",
+        method=request.method,
+        path=request.path,
+        is_api=is_api,
+        auth_source=getattr(principal, "auth_source", "unknown"),
+        principal_id=getattr(principal, "principal_id", "anonymous"),
+        principal_roles=list(getattr(principal, "roles", ())),
+        required_role="reader" if request.method in {"GET", "HEAD", "OPTIONS"} else "operator",
+    )
+    if is_api:
+        return json_error_response(status=403, code="forbidden", message=message)
+    return (
+        render_template(
+            "error.html",
+            page_title="Forbidden",
+            error_title="Forbidden",
+            error_message=message,
+        ),
+        403,
+    )
 
 
 def _encode_access_selection(access: dict[str, object]) -> str:

@@ -15,7 +15,7 @@ from descartes.logging_utils import configure_logging
 DEFAULT_DB_PATH = Path("state/descartes.db")
 DB_PATH_HELP = "Path to the SQLite database."
 CONFIG_DIR_HELP = (
-    "Directory containing apps.yaml, roles.yaml, policies.yaml, and optional iam.yaml."
+    "Directory containing apps.yaml, roles.yaml, policies.yaml, and optional iam.yaml and operator_auth.yaml."
 )
 
 

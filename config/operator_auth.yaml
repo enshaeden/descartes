@@ -1,0 +1,11 @@
+realm: Descartes
+users:
+  - username: reviewer
+    password_hash: scrypt:32768:8:1$C26olycY4kIi11SR$cf0b761657c6f142f01b89d65a51e56f4640763d9ca99ddf8b0aa739b13d397dfcc20ab8262a2db0df8761865a29b6dd665f14119a1fda610d7561e7ee926119
+    roles:
+      - reader
+  - username: operator
+    password_hash: scrypt:32768:8:1$wvAshDeP2JmXkxsT$d756deece25a8d848228f594962ce36b707e79da7d516286b18cbaba2bfc414b7487649af15e65627391910f22c61f4285e3a0a57568fc18ab015dd4b8abbcac
+    roles:
+      - reader
+      - operator

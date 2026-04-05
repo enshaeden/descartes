@@ -219,7 +219,8 @@ Security review:
 
 - Inputs are normalized and validated against configuration where applicable.
 - SQLite writes use parameterized queries and YAML is loaded with `yaml.safe_load`.
-- The runtime remains local and unauthenticated by design, so any broader deployment would require authentication, authorization, TLS, retention review, and privacy review for operator-entered context.
+- Web and API routes now require local Basic auth with role checks for read and mutation boundaries.
+- The runtime still remains local in posture, so any broader deployment would require stronger authentication, authorization, TLS, retention review, and privacy review for operator-entered context.
 
 ## Usage
 
@@ -235,6 +236,7 @@ Read this file after the README when reviewing system shape or evaluating whethe
 - Okta and Entra default to fake local adapters. Phase 3 adds one optional live Okta group-membership projection path, but broader live provider coverage is still intentionally out of scope.
 - Sync is polling-driven. Webhook ingestion is not implemented.
 - Phase 2 adds a small internal scheduler runtime for expiry and recurring reconciliation, but it is still a single-process local loop rather than a distributed scheduler.
+- Phase 4 adds local Basic auth with static configured users and roles, but it is not an enterprise identity integration.
 - There is no standalone migration framework beyond the current schema initialization path.
 - Projection currently targets group membership only.
 - The local runtime avoids external credentials and services, which keeps behavior deterministic but narrows deployment realism.

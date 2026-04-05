@@ -82,9 +82,10 @@ Base URL:
 
 Authentication and security assumptions:
 
-- The API is local and intentionally unauthenticated in the current implementation.
+- The API now requires HTTP Basic auth backed by the local accounts in `config/operator_auth.yaml`.
+- `GET` routes require the `reader` role, and mutating routes require the `operator` role.
 - Browser CSRF protection applies to HTML form routes, not JSON API routes.
-- If authentication is added later, it should be documented as an API contract change rather than assumed.
+- The checked-in demo accounts are local-review bootstrap credentials, not a production identity system.
 
 Route groups:
 
@@ -195,13 +196,13 @@ The machine-readable specification is in [`openapi.yaml`](./openapi.yaml).
 
 ## Tradeoffs and limitations
 
-- No production authentication or authorization is implemented for the API.
+- API auth is intentionally local-only Basic auth with static role assignment from configuration.
 - Pagination uses the current page and per-page service model rather than cursor-based iteration.
 - There is no single-resource read route for canonical resources.
 - The API intentionally reflects the implemented control plane instead of describing broader workflows that do not exist in the service layer.
 
 ## Future work
 
-- Add authentication and authorization only if the API boundary stops being local-only.
+- Replace the local Basic auth model only if the API boundary needs a stronger operated-system identity layer.
 - Expand resource-specific reads if resource workflows become more central to external automation.
 - Continue narrowing the API to stable contracts where the internal service surface is intentionally broader.

@@ -4,7 +4,7 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
-Phase 3 of the next-stage roadmap adds one narrow real provider path on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, and one optional Okta group-membership projection path can now run against a live API.
+Phase 4 of the next-stage roadmap adds minimal real operator authentication and authorization on top of the service-shaped runtime. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, and the web UI plus `/api/v1` now require authenticated local operator accounts.
 
 ## What Problem It Models
 
@@ -45,6 +45,13 @@ python3 -m descartes init-db --db-path state/review.db
 ```
 
 After `pip install -e`, the `descartes`, `descartes-web`, and `descartes-worker` console scripts are also available. The walkthrough below keeps the invocation path explicit with `python3 -m ...`.
+
+Local operator access is now enabled by default for the web UI and `/api/v1` through `config/operator_auth.yaml`.
+
+- reader account: `reviewer` / `reader-demo-password`
+- operator account: `operator` / `operator-demo-password`
+
+Use the operator account for the walkthrough below when you open the browser UI or call the JSON API.
 
 Create a canonical user and inspect the baseline access derived from role policy:
 
@@ -136,6 +143,8 @@ descartes-web --db-path state/review.db --port 8000
 
 Inspect `/users/u2001`, `/sync`, and `/audit`.
 
+The browser will prompt for HTTP Basic auth credentials. Use `operator` / `operator-demo-password` for mutation-capable access or `reviewer` / `reader-demo-password` for read-only access.
+
 The same walkthrough is scripted in [`scripts/review_walkthrough.sh`](scripts/review_walkthrough.sh).
 
 To exercise the scheduler runtime directly against the same review database:
@@ -148,6 +157,23 @@ python3 -m descartes.scheduler \
 ```
 
 Reviewer takeaway: scheduled maintenance now runs through the same application service and shows up in existing audit and sync surfaces. The scheduler does not replace the separate worker runtime; outbound queued actions still require the worker to execute them.
+
+## Operator Access
+
+The web UI and `/api/v1` now use a minimal local-only Basic auth model.
+
+- `GET` requests require the `reader` role.
+- Mutating requests require the `operator` role.
+- Audit attribution for web and API mutations is bound to the authenticated username, not an arbitrary submitted actor string.
+
+Bootstrap configuration lives in `config/operator_auth.yaml`. To customize local accounts, replace the checked-in demo users with your own password hashes and roles.
+
+Example API call:
+
+```bash
+curl -u operator:operator-demo-password \
+  http://127.0.0.1:8000/api/v1/users
+```
 
 ## Real Integration Mode
 
@@ -195,7 +221,7 @@ What this mode is not:
 - Provider work is durable and retryable, and outbound execution now runs through a separate SQLite-backed worker runtime.
 - Break-glass expiry and recurring provider reconciliation can now run through a simple scheduler runtime, but it remains a single-process internal loop rather than a distributed or HA scheduler.
 - Provider projection currently targets group membership rather than the full administrative surface of each provider.
-- The web UI and JSON API are intentionally unauthenticated for local review. A real deployment would require authentication, authorization, TLS, secret management, and retention controls.
+- The web UI and JSON API now use local Basic auth with checked-in demo accounts. This is intentionally limited local operator auth, not enterprise SSO, federation, or production-grade secret management.
 - The worker and scheduler are still separate local runtimes. The scheduler does not execute queued outbound provider actions itself, and there is still no external queue, multi-worker coordination layer, or HA runtime model.
 - Real integration mode currently uses an Okta API token from the environment and intentionally leaves all non-membership provider behavior in fake or local-review mode.
 

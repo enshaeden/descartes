@@ -1,4 +1,7 @@
 """Web UI tests for the operator console."""
+from __future__ import annotations
+
+import base64
 from pathlib import Path
 
 import pytest
@@ -15,13 +18,32 @@ def web_app(config_dir: Path, database_path: Path):
 
 @pytest.fixture
 def client(web_app):
+    client = web_app.test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = _basic_auth_header("operator", "operator-demo-password")
+    return client
+
+
+@pytest.fixture
+def anonymous_client(web_app):
     return web_app.test_client()
+
+
+@pytest.fixture
+def reader_client(web_app):
+    client = web_app.test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = _basic_auth_header("reviewer", "reader-demo-password")
+    return client
 
 
 def _csrf(client) -> str:
     with client.session_transaction() as session:
         session["_csrf_token"] = "test-csrf-token"
     return "test-csrf-token"
+
+
+def _basic_auth_header(username: str, password: str) -> str:
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
 
 
 def test_overview_renders_sidebar_navigation(client):
@@ -46,6 +68,32 @@ def test_dashboard_redirects_to_overview(client):
 
     assert response.status_code == 302
     assert response.headers["Location"].endswith("/")
+
+
+def test_web_requires_authentication_for_reads(anonymous_client):
+    response = anonymous_client.get("/users")
+
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"].startswith("Basic ")
+
+
+def test_web_reader_cannot_mutate(reader_client):
+    response = reader_client.post(
+        "/users",
+        data={
+            "_csrf_token": _csrf(reader_client),
+            "user_id": "u5999",
+            "name": "Denied User",
+            "email": "denied.user@example.com",
+            "department": "Identity",
+            "role": "iam_analyst",
+            "manager": "Taylor Morgan",
+            "actor": "ignored.actor",
+        },
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 403
 
 
 def test_users_list_and_search(client, web_app):
@@ -149,7 +197,7 @@ def test_web_create_and_edit_user_flow(client, web_app):
     assert any(event["event_type"] == "USER_PROFILE_UPDATED" for event in audit_events)
 
 
-def test_web_default_principal_resolver_preserves_actor_defaults(client, web_app):
+def test_web_uses_authenticated_principal_for_audit_attribution(client, web_app):
     response = client.post(
         "/users",
         data={
@@ -160,6 +208,7 @@ def test_web_default_principal_resolver_preserves_actor_defaults(client, web_app
             "department": "Identity",
             "role": "iam_analyst",
             "manager": "Taylor Morgan",
+            "actor": "spoofed.actor",
         },
         follow_redirects=True,
     )
@@ -171,7 +220,7 @@ def test_web_default_principal_resolver_preserves_actor_defaults(client, web_app
 
     assert response.status_code == 200
     assert any(
-        event["event_type"] == "USER_CREATED" and event["actor"] == "web.ui"
+        event["event_type"] == "USER_CREATED" and event["actor"] == "operator"
         for event in audit_events
     )
 

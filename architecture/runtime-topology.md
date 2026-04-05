@@ -2,7 +2,7 @@
 
 ## What this is
 
-This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0, the worker runtime introduced in Phase 1, the scheduler runtime introduced in Phase 2, and the narrow live provider mode introduced in Phase 3.
+This note records the intended near-term runtime shape for Descartes as it moves from a local control-plane case study toward a service-shaped proof of concept. It describes the seams introduced in Phase 0, the worker runtime introduced in Phase 1, the scheduler runtime introduced in Phase 2, the narrow live provider mode introduced in Phase 3, and the minimal local operator auth model introduced in Phase 4.
 
 This is not a statement that every runtime described here already exists as an executable process today.
 
@@ -15,7 +15,7 @@ Today, Descartes still runs as a local, inspectable control plane:
 - provider action staging is durable in SQLite, and outbound provider execution now runs through a dedicated worker runtime
 - break-glass expiry can now run through the scheduler runtime, while the manual `expire_access` path remains available
 - real integration mode is optional and narrow: Okta outbound group membership projection can use a live API, while the rest of provider behavior remains fake or local-only
-- web and API mutations still run in trusted local-review mode with no real authentication or authorization enforcement
+- web and API routes now require local Basic auth, with read-only versus operator mutation access enforced by role
 
 Current runtime seams include:
 
@@ -94,8 +94,8 @@ Phase status:
 
 The repository should keep a clear distinction between modes:
 
-- local review mode: current default, trusted operator surfaces, fake connectors, no real auth enforcement
+- local review mode: current default, local Basic auth, fake connectors unless real integration mode is explicitly enabled
 - fake provider mode: current provider behavior for tests and offline review
 - real integration mode: Phase 3 adds one narrow live Okta group membership projection path behind the same connector, queue, and worker boundaries
 
-Phase 3 adds one narrow live provider path, but broader live provider coverage and real operator auth are still deferred to later phases.
+Phase 4 adds minimal real operator auth, but broader live provider coverage and deeper auth integration are still deferred to later phases.

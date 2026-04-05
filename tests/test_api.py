@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,26 @@ def api_app(config_dir: Path, database_path: Path):
 
 @pytest.fixture
 def api_client(api_app):
+    client = api_app.test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = _basic_auth_header("operator", "operator-demo-password")
+    return client
+
+
+@pytest.fixture
+def anonymous_api_client(api_app):
     return api_app.test_client()
+
+
+@pytest.fixture
+def reader_api_client(api_app):
+    client = api_app.test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = _basic_auth_header("reviewer", "reader-demo-password")
+    return client
+
+
+def _basic_auth_header(username: str, password: str) -> str:
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
 
 
 def test_api_healthz(api_client):
@@ -26,6 +46,31 @@ def test_api_healthz(api_client):
 
     assert response.status_code == 200
     assert response.get_json() == {"status": "ok", "version": "v1"}
+
+
+def test_api_requires_authentication_for_reads(anonymous_api_client):
+    response = anonymous_api_client.get("/api/v1/users")
+
+    assert response.status_code == 401
+    assert response.get_json()["error"]["code"] == "unauthorized"
+    assert response.headers["WWW-Authenticate"].startswith("Basic ")
+
+
+def test_api_reader_cannot_mutate(reader_api_client):
+    response = reader_api_client.post(
+        "/api/v1/users",
+        json={
+            "user_id": "u9998",
+            "name": "Denied User",
+            "email": "denied.user@example.com",
+            "department": "Identity",
+            "role": "iam_analyst",
+            "manager": "Taylor Morgan",
+        },
+    )
+
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "forbidden"
 
 
 def test_api_users_list_create_get_and_patch(api_client):
@@ -61,6 +106,32 @@ def test_api_users_list_create_get_and_patch(api_client):
     assert patch_response.status_code == 200
     assert patch_response.get_json()["user"]["department"] == "Platform Security"
     assert patch_response.get_json()["user"]["email"] is None
+
+
+def test_api_uses_authenticated_principal_for_audit_attribution(api_client, api_app):
+    response = api_client.post(
+        "/api/v1/users",
+        json={
+            "user_id": "u9014",
+            "name": "Auth Bound API User",
+            "email": "auth.bound.api.user@example.com",
+            "department": "Identity",
+            "role": "iam_analyst",
+            "manager": "Taylor Morgan",
+            "actor": "spoofed.actor",
+        },
+    )
+    audit_events = api_app.extensions["identity_lifecycle_service"].show_audit(
+        limit=30,
+        event_type="USER_CREATED",
+        subject_id="u9014",
+    )
+
+    assert response.status_code == 201
+    assert any(
+        event["event_type"] == "USER_CREATED" and event["actor"] == "operator"
+        for event in audit_events
+    )
 
 
 def test_api_role_change_and_lifecycle_actions(api_client, api_app):
@@ -302,7 +373,7 @@ def test_api_returns_structured_errors(api_client):
     assert method_response.get_json()["error"]["code"] == "method_not_allowed"
 
 
-def test_api_default_principal_resolver_preserves_actor_defaults(api_client, api_app):
+def test_api_uses_authenticated_principal_when_actor_is_omitted(api_client, api_app):
     response = api_client.post(
         "/api/v1/users",
         json={
@@ -322,6 +393,6 @@ def test_api_default_principal_resolver_preserves_actor_defaults(api_client, api
 
     assert response.status_code == 201
     assert any(
-        event["event_type"] == "USER_CREATED" and event["actor"] == "api.v1"
+        event["event_type"] == "USER_CREATED" and event["actor"] == "operator"
         for event in audit_events
     )

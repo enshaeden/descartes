@@ -30,7 +30,13 @@ def test_cli_help_describes_current_config_directory_contents():
     parser = build_parser()
     help_text = parser.format_help()
 
-    for expected_fragment in ("apps.yaml", "roles.yaml", "policies.yaml", "optional iam.yaml"):
+    for expected_fragment in (
+        "apps.yaml",
+        "roles.yaml",
+        "policies.yaml",
+        "optional iam.yaml",
+        "operator_auth.yaml",
+    ):
         assert expected_fragment in help_text
 
     subparsers = next(
@@ -38,14 +44,26 @@ def test_cli_help_describes_current_config_directory_contents():
     )
     grant_help_text = subparsers.choices["grant-break-glass"].format_help()
 
-    for expected_fragment in ("apps.yaml", "roles.yaml", "policies.yaml", "optional iam.yaml"):
+    for expected_fragment in (
+        "apps.yaml",
+        "roles.yaml",
+        "policies.yaml",
+        "optional iam.yaml",
+        "operator_auth.yaml",
+    ):
         assert expected_fragment in grant_help_text
 
 
 def test_web_help_describes_current_runtime_flags():
     help_text = build_web_parser().format_help()
 
-    for expected_fragment in ("apps.yaml", "roles.yaml", "policies.yaml", "optional iam.yaml"):
+    for expected_fragment in (
+        "apps.yaml",
+        "roles.yaml",
+        "policies.yaml",
+        "optional iam.yaml",
+        "operator_auth.yaml",
+    ):
         assert expected_fragment in help_text
     assert "Host interface to bind the Flask server." in help_text
     assert "TCP port for the Flask server." in help_text

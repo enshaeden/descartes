@@ -52,7 +52,7 @@ build_service(...)
 
 This organization keeps domain rules, persistence, and provider concerns behind a single application boundary. It also allows the CLI, UI, and `/api/v1` to share reconciliation behavior, audit behavior, and read-model generation without route-specific branching.
 
-The web and API layers now also resolve an `OperatorPrincipal` before calling mutating service methods. In the current phase that resolver preserves trusted local-review behavior and still derives the actor string passed into the service, but it establishes the hook point for later authentication and authorization work.
+The web and API layers now resolve an authenticated `OperatorPrincipal` before calling service methods. Read access requires the `reader` role, mutating routes require the `operator` role, and the principal username now supplies audit attribution instead of arbitrary submitted actor strings.
 
 ## Usage
 
@@ -141,6 +141,7 @@ Bootstrap:
 - Reconciliation and sync behavior are centralized here, which keeps interfaces thin but makes this class the main place where behavioral complexity accumulates.
 - Scheduler execution is intentionally small in this phase. It automates expiry and recurring sync, but it does not replace the separate worker runtime for queued outbound actions.
 - Real provider behavior is intentionally narrow in this phase. Only the Okta group membership reconciliation path can be live, and the rest of provider reads and mutations remain simulated.
+- Operator auth is intentionally minimal in this phase. It is local Basic auth backed by configuration, not SSO or federation.
 - `/api/v1` intentionally exposes only part of this surface.
 
 ## Future work
