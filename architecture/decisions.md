@@ -210,6 +210,46 @@ Tradeoffs:
 - Relationship evaluation requires additional graph state and traversal.
 - The current policy model is pragmatic, not a general authorization language.
 
+### Decision 13 — Resolve management rights per group
+
+The portal maps an authenticated account to an active user ID before applying group-specific checks. A manager assignment authorizes decisions for that group. It does not grant access to the operator console. An administrator can restore manager assignments and review group proposals. To approve a manual join, that administrator must also manage the group.
+
+Keep assignments in `group_managers` separate from membership sources. Manual and Descartes groups include active managers in membership. For externally controlled groups the source provider determines eligibility, so a manager can work without receiving the permission. Require two distinct active managers on save. A later deactivation can leave fewer than two, which raises an Admin alert. One remaining manager can still approve joins.
+
+Directory profiles and group pages expose pending joins to other directory viewers. Request details and correction reports have narrower audiences. This distinction matters when choosing which employees can browse the directory.
+
+### Decision 14 — Commit approval and access intent together
+
+The portal routes share `Directory.command`. It starts a SQLite `BEGIN IMMEDIATE` transaction before checking authority. This serializes competing decisions. A partial unique index permits only one pending request for each kind, subject and requester. Duplicate submissions and failed validations roll back.
+
+A creation proposal contains the scoped grant, enrollment settings, managers and initial members. Approval checks the catalog and the current application route again. It creates the group, records a unique binding, assigns managers, reconciles membership and stages delivery in the same transaction. A missing route leaves the request pending. A later route change applies to future activations. Existing bindings retain their route.
+
+Rule publication compares a fresh membership preview with the submitted version. A change to the expression, enrollment revision, current membership or proposed membership invalidates the preview. Review also requires the original requester to still manage the group. This protects the reviewer from applying an outdated membership change at the cost of another preview when the population changes.
+
+### Decision 15 — Track delivery separately from approval
+
+```mermaid
+flowchart TD
+    UI[HTML form or directory JSON action] --> Auth[Resolve viewer and check authority]
+    Auth --> Request[Store pending request]
+    Request --> Decision{Authorized decision}
+    Decision -->|Deny| Denied[Record denial]
+    Decision -->|Approve| Local[Commit membership and access intent]
+    Local -->|Application connector| Jobs[Directory deliveries]
+    Local -->|Identity projection| Outbox[Provider action outbox]
+    Auth -->|Eligibility correction| Jobs
+    Jobs -->|Application job| Simulation[Simulated application access]
+    Jobs -->|Correction job| Ticket[External ticket]
+    Jobs -->|Needs attention| Admin[Admin follow-up]
+    Outbox --> Provider[Provider group membership]
+```
+
+The worker handles two kinds of durable work. Provider actions use the existing outbox and provider remediation tools. Directory deliveries cover direct application access and correction reports. Each uses its own status and retry rules. A correction has no path to a membership grant. Successful provider projection confirms a group update only. An application may still need to consume that group.
+
+See the [runtime guide](runtime-topology.md) for queue recovery and the [directory guide](../docs/directory.md) for the user-visible behavior.
+
+## Operational considerations
+
 Observability:
 
 - Structured logs include user, role, app, resource scope, permission, and actor context.
@@ -220,7 +260,7 @@ Security review:
 
 - Inputs are normalized and validated against configuration where applicable.
 - SQLite writes use parameterized queries and YAML is loaded with `yaml.safe_load`.
-- Web and API routes now require local Basic auth with role checks for read and mutation boundaries.
+- Except for health probes and static assets, web and API routes require an authenticated principal. The local resolver uses HTTP Basic authentication.
 - The runtime still remains local in posture, so any broader deployment would require stronger authentication, authorization, TLS, retention review, and privacy review for operator-entered context.
 
 ## Usage

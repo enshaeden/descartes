@@ -7,7 +7,10 @@ info:
     Descartes. This specification covers only the /api/v1 routes.
 servers:
   - url: /
+security:
+  - basicAuth: []
 tags:
+  - name: directory
   - name: users
   - name: groups
   - name: permissions
@@ -18,14 +21,45 @@ tags:
 paths:
   /api/v1/directory:
     get:
+      tags: [directory]
       summary: Search users and groups
+      description: Readers, administrators and active mapped employees can search. Blank queries return no hits.
       parameters:
         - {name: q, in: query, schema: {type: string}}
       responses:
-        '200': {description: Bounded mixed directory results}
+        '200':
+          description: Exact IDs rank first, followed by name prefixes and other substring matches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    maxItems: 20
+                    items:
+                      type: object
+                      required: [kind, id, name, detail]
+                      properties:
+                        kind: {type: string, enum: [user, group]}
+                        id: {type: string}
+                        name: {type: string}
+                        detail: {type: [string, 'null'], description: User email or null for groups}
+        '401': {description: Missing or invalid Basic credentials}
+        '403': {description: No directory access}
   /api/v1/directory/{action}:
     post:
+      tags: [directory]
       summary: Perform a directory action for the authenticated caller
+      description: |
+        The path selects the command. Use the matching request fields below.
+        - join and correct require an active mapped user.
+        - remove and decisions on joins require an active manager of that group.
+        - configure requires a manager or administrator. Only administrators change minimum.
+        - preview and publish follow the group editing policy.
+        - route, retry and decisions on creation or reviewed rules require an administrator.
+        - create, parse and matches accept an active mapped employee or administrator.
       parameters:
         - name: action
           in: path
@@ -37,14 +71,29 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object}
+            schema:
+              $ref: '#/components/schemas/DirectoryCommand'
+            examples:
+              join:
+                value: {group_id: app-slack-workspace-admin}
+              create:
+                value: {app: github, resource_type: repository, resource_id: acme/tools, permission: write, managers: [jill, sun], members: [jane], mode: manual}
+              decide:
+                value: {id: 3, decision: approved}
       responses:
-        '200': {description: Action result or preview}
-        '400': {description: Invalid or stale request}
+        '200':
+          description: Successful local operation. Pending submissions and queued deliveries do not confirm access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DirectoryResult'
+        '400': {description: Invalid fields, duplicate request, stale preview or blocked activation}
+        '401': {description: Missing or invalid Basic credentials}
         '403': {description: Insufficient authority}
   /api/v1/healthz:
     get:
       tags: [health]
+      security: []
       summary: Versioned API health probe
       responses:
         '200':
@@ -619,6 +668,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuditVerifyResponse'
 components:
+  securitySchemes:
+    basicAuth: {type: http, scheme: basic}
   parameters:
     user_id:
       name: user_id
@@ -786,6 +837,71 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
+    DirectoryCommand:
+      type: object
+      description: |
+        Supply the fields for the selected action. For create, rule is required
+        for non-manual modes and members must then be empty. For okta or entra,
+        rule identifies a synchronized source group. For descartes it is an expression.
+      properties:
+        group_id: {type: string}
+        member_id: {type: string}
+        app: {type: string}
+        resource_type: {type: string}
+        resource_id: {type: string, minLength: 1, maxLength: 160}
+        permission: {type: string}
+        mode: {type: string, enum: [manual, descartes, okta, entra]}
+        managers: {type: array, minItems: 2, items: {type: string}, description: At least two distinct active user IDs}
+        members: {type: array, items: {type: string}, default: []}
+        keep: {type: boolean, description: Retain outgoing managers as manual members}
+        policy: {type: string, enum: [direct, review, admin]}
+        minimum: {type: string, enum: [direct, review, admin]}
+        destination: {type: string, description: Configured correction destination name}
+        rule: {type: string}
+        version: {type: string, description: Version returned by preview}
+        details: {type: string, minLength: 1, description: Only the first 2000 characters are sent}
+        route: {type: string, enum: [simulated, okta, entra]}
+        id:
+          oneOf:
+            - {type: integer, minimum: 0, maximum: 999999999999999999}
+            - {type: string, pattern: '^[0-9]{1,18}$'}
+        decision: {type: string, enum: [approved, denied]}
+      anyOf:
+        - {title: join, required: [group_id]}
+        - {title: remove, required: [group_id, member_id]}
+        - {title: configure, required: [group_id, managers]}
+        - {title: create, required: [app, resource_type, resource_id, permission, mode, managers]}
+        - {title: preview, required: [group_id, rule]}
+        - {title: publish, required: [group_id, rule, version]}
+        - {title: parse or matches, required: [rule]}
+        - {title: decide, required: [id, decision]}
+        - {title: correct, required: [group_id, details]}
+        - {title: route, required: [app, route]}
+        - {title: retry, required: [id]}
+    DirectoryResult:
+      type: object
+      oneOf:
+        - required: [status, request_id]
+          properties:
+            status: {const: pending}
+            request_id: {type: integer}
+        - required: [status]
+          properties:
+            status: {type: string, enum: [saved, approved, denied]}
+        - required: [delivery_id]
+          properties:
+            delivery_id: {type: integer}
+        - required: [added, removed, version]
+          properties:
+            added: {type: array, items: {type: string}}
+            removed: {type: array, items: {type: string}}
+            version: {type: string}
+        - required: [tree]
+          properties:
+            tree: {type: array, items: {}, description: Parsed rule expression}
+        - required: [matches]
+          properties:
+            matches: {type: array, items: {type: string}, description: Matching active user names}
     ErrorResponse:
       type: object
       required: [error]

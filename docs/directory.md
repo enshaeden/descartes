@@ -2,29 +2,43 @@
 
 Home searches names, IDs and email. Users and Groups open the employee directory. The original operator overview is now at `/dashboard`. Its links retain lifecycle, nested membership, comparison, audit and sync tools.
 
-## Local review
+## Test the three roles
 
-Use a fresh disposable database for a local walkthrough. The first launch initializes an empty database. Version 4 adds workflow tables. An existing database requires a separately authorized upgrade with the repository's explicit init-db command. Older groups start with no assigned managers. An administrator should review them in Admin before enabling requests.
+Run `uv run scripts/demo.py` from the repository root. Use the password printed in that terminal for all three logins. If the default ports are busy, pass `--port 8211` and use the three URLs the script prints.
 
-Run from the repository root with the existing environment. This example uses an empty database and the checked-in mock provider configuration. Keep live integrations disabled. Use the same database path for the app and worker.
+| Account | Start here | Expected result |
+| --- | --- | --- |
+| Jane Doe, employee | [Home](http://127.0.0.1:8101/) | Search for Jane and open **Member of**. The GitLab platform request is pending. Search for `app-slack-workspace-admin` and request access. |
+| Jill Lian, manager | [Requests](http://127.0.0.1:8102/directory/requests) | Review the GitLab and Slack joins. Approve Slack and refresh Jane’s profile to see active membership. |
+| Jac Son, administrator | [Admin](http://127.0.0.1:8103/admin) | Approve the GitHub `acme/tools` proposal. The new group binds write access and includes Jane and both managers. |
 
-```sh
-demo_dir=$(mktemp -d)
-export PYTHONPATH=src
-uv run --no-sync python -m descartes.web --db-path "$demo_dir/demo.db" --port 8000
-```
+Type `reset` and press Enter in the same terminal. Reload open tabs to obtain fresh form tokens. The original GitLab and GitHub requests return. The Slack request disappears. Ctrl+C stops the servers. Every launch starts with a new disposable database and password.
 
-Sign in with the existing local operator account. Use the operator console to create two or more active people or run the sample inbound sync. In Admin, select a simulated application route. Open Groups, request an application group, select at least two managers and review it under Admin. Use the existing worker to deliver queued changes. In a separate shell set the database path to the same temporary file.
+The demo uses simulated Slack, GitLab and GitHub routes. To test blocked activation, propose a scoped grant for an application without a route. To test correction fallback, open the GitLab IT service group as Jane and select **Request eligibility correction**. The demo has no ticket destinations, so a submitted correction appears in Admin for follow-up.
 
-```sh
-uv run --no-sync python -m descartes.worker --db-path "$demo_dir/demo.db" --once
-```
+## Running the normal services
+
+Use the same SQLite file for the app and an unfiltered worker. Fresh databases initialize automatically. Existing databases below version 4 need an explicit upgrade. The [runtime guide](../architecture/runtime-topology.md) describes startup checks and worker responsibilities. Review existing groups under Admin and assign managers before inviting employees to request access.
 
 ## Identity and permissions
 
 The local Basic resolver accepts the employee role. Use a deployment-specific auth configuration. Map authenticated account names to stable user IDs through the web process environment, for example `DESCARTES_IDENTITIES='{"jane":"u1001","jill":"u1002"}'`. These are example IDs. Mapping does not create accounts. Only active people with an employee or operator role receive self-service actions. Unmapped operators may still review requests. Reader accounts remain read-only.
 
 An operator acts as administrator. A manager must have an active assignment for the exact group. At least two managers are required when saving. If no manager is available, requests remain pending while the operator restores assignments. The Admin page lists groups below the minimum. A single manager can approve subsequent manual membership requests. Pending status is public to signed-in viewers. Correction details are restricted to the requester and administrator.
+
+## Membership and approval rules
+
+| Enrollment | Who becomes a member | How membership changes |
+| --- | --- | --- |
+| Manual | Managers, approved initial members and approved joiners | One active group manager can approve a join or remove a manual membership. Administrator status alone cannot authorize either action. |
+| Descartes | Active users who match the expression, plus active managers | A permitted editor previews and publishes the rule. Employees can report eligibility errors. |
+| Okta or Entra | Active users in the selected synchronized source group | The provider controls membership. An excluded manager retains management rights. |
+
+Managers and administrators can replace the manager list. Save at least two distinct active people. In manual groups, `keep=true` retains outgoing managers as manual members. Removing the manager assignment alone leaves any independent membership intact. Rule groups reject manual exceptions.
+
+**Member of** shows direct group memberships and pending joins. **Owner of** lists manager assignments. The group table shows active users and pending joins. It uses the earliest available manual, manager or local rule membership timestamp. Provider-only dates are unknown. Signed-in directory viewers can see pending joins on these pages. The Requests page limits full records to the requester, relevant join managers and administrators.
+
+For Descartes rules, the default `direct` policy lets managers publish. Under `review`, manager publication submits a proposal for administrator approval. Under `admin`, only administrators can preview and publish. Managers can set a policy at least as restrictive as the administrator’s minimum. Administrators may publish directly. If the preview becomes stale, preview again. A stale pending proposal must be denied before the same manager can resubmit it.
 
 ## Routes and connectors
 
@@ -42,13 +56,17 @@ Send JSON to `POST /api/v1/directory/{action}`. Browser equivalents use `/direct
 | route | Administrators set app and route for new groups. Options are simulated, okta and entra. |
 | retry | Administrators send a failed delivery id. Ambiguous ticket attempts require a destination that deduplicates requests. |
 
-A sample creation body follows.
+A creation proposal covers the binding, enrollment, managers and initial membership together. The group name uses `app-{app}-{resource slug}-{permission}`. Descartes lowercases the resource ID and replaces runs of characters outside `a-z`, digits and underscores with hyphens, trimming outer hyphens. Distinct inputs can produce the same name. The service checks availability again on approval.
+
+This example sends a proposal to `POST /api/v1/directory/create` on a fresh instance with users `u1001` and `u1002`.
 
 ```json
 {"app":"gitlab","resource_type":"project","resource_id":"platform/api","permission":"developer","mode":"manual","managers":["u1001","u1002"],"members":[]}
 ```
 
 Manual groups accept explicit members. Descartes rules use the mode `descartes` and conditions such as `department = "IT" AND (team = "Support" OR title CONTAINS "Engineer")`. Profile fields follow `config/iam.yaml` priorities. Optional title, team, subteam, start_date and gitlab values come from provider snapshot attributes. Use the local canonical group ID of a synchronized provider group as the rule for okta or entra. Provider rules stay with their provider.
+
+The visual builder and advanced editor use the same grammar. Compare `user_id`, `name`, `email`, `department`, `manager`, `role` or any optional profile field with a double-quoted string. Comparisons support `=`, `!=` and `CONTAINS` and ignore case. A missing field never matches, even with `!=`. Parentheses override the default precedence of `AND` before `OR`. Expressions are limited to 1,000 characters. `matches` returns names for the expression alone. `preview` includes managers and reports the membership changes by user ID.
 
 Approval pins the provisioning route to that binding. Simulated grants stay in SQLite. GitLab, AWS and Slack catalog entries are examples. No direct live application connector is bundled. Identity routes need an exact permission mapping in the existing projection rules. Provider group confirmation establishes membership only. The existing optional live Okta path remains subject to its original configuration.
 

@@ -14,7 +14,7 @@ Operators and local automation need an HTTP surface for lifecycle and reconcilia
 
 The API stays close to the service layer and avoids route-local business logic.
 
-- All route handlers delegate to `IdentityLifecycleService`.
+- The portal uses `service.directory` for directory commands. Operator routes call `IdentityLifecycleService`.
 - Versioning uses the path prefix `/api/v1`.
 - Request and response bodies use JSON.
 - Error responses use a consistent object shape.
@@ -23,11 +23,11 @@ The API stays close to the service layer and avoids route-local business logic.
 JSON conventions:
 
 - Detail reads return a JSON object.
-- Collection reads return an object with an `items` array and filter or pagination metadata where applicable.
+- Operator collection reads return an object with an `items` array and filter or pagination metadata where applicable.
 - `POST /users` and `POST /groups` return `201 Created`.
 - Other mutations currently return `200 OK`.
 
-Error shape:
+Most errors follow this shape. Directory rule parsing and command authorization can return a string in `error` instead. An early permission check can return an HTML 403 response.
 
 ```json
 {
@@ -83,14 +83,27 @@ Base URL:
 - Base path: `/api/v1`
 - Example local URL: `http://127.0.0.1:8000/api/v1`
 
-Authentication and security assumptions:
+The health probe is public. Other API routes use HTTP Basic authentication. Operator reads require `reader` and writes require `operator`. The directory also accepts active mapped employees. JSON requests do not use browser CSRF tokens.
 
-- The API now requires HTTP Basic auth backed by the local accounts in `config/operator_auth.yaml`.
-- `GET` routes require the `reader` role, and mutating routes require the `operator` role.
-- Browser CSRF protection applies to HTML form routes, not JSON API routes.
-- The checked-in demo accounts are local-review bootstrap credentials, not a production identity system.
+### Directory
 
-Route groups:
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/api/v1/directory?q=jane` | Up to 20 user and group hits under `results`. A missing or blank query returns an empty array. |
+| POST | `/api/v1/directory/{action}` | A JSON command result, rule inspection or membership preview. |
+
+Search matches substrings of IDs, names and user email. Exact IDs rank first, then name prefixes. Each hit contains `kind`, `id`, `name` and `detail` (email for users, null for groups).
+
+Use the [action table](directory.md#routes-and-connectors) for required fields and the [OpenAPI contract](openapi.yaml) for JSON types. Send a JSON object. The server resolves the actor from the login. For example, as Jane in a fresh demo, send the following body to `POST /api/v1/directory/join`.
+
+```json
+{"group_id":"app-slack-workspace-admin"}
+```
+
+A successful submission returns HTTP 200 with a numeric `request_id` and `status` of `pending`. A group manager can send that ID and `"decision":"approved"` to `POST /api/v1/directory/decide`. Review requests in the [WebGUI](directory.md#test-the-three-roles). There is no JSON request-list endpoint. Approval records local membership. Check delivery separately.
+
+Duplicate pending requests, stale rule previews and blocked activation return 400. Missing credentials return 401. A signed-in user without the required authority receives 403.
+
 
 ### Health
 
