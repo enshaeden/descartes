@@ -5,6 +5,7 @@
 {% endblock %}
 
 {% block header_actions %}
+  <a class="action-link" href="{{ url_for('portal.person',uid=state.user.user_id) }}">Directory profile</a>
   <a class="action-link" href="#profile">Edit profile</a>
   <a class="action-link" href="#role">Change role</a>
   <a class="action-link" href="#break-glass">Break-glass</a>

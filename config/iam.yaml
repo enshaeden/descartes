@@ -60,6 +60,21 @@ providers:
           member_external_id: entra-u9001
 
 field_authority:
+  title:
+    precedence: [entra, okta]
+    writeback_providers: []
+  team:
+    precedence: [entra, okta]
+    writeback_providers: []
+  subteam:
+    precedence: [entra, okta]
+    writeback_providers: []
+  start_date:
+    precedence: [entra, okta]
+    writeback_providers: []
+  gitlab:
+    precedence: [entra, okta]
+    writeback_providers: []
   name:
     precedence:
       - okta

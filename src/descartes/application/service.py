@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, TypeVar
+
+if TYPE_CHECKING:
+    from descartes.infrastructure.sqlite_store import SqliteStateStore
+
 import hashlib
 import logging
 import re
@@ -9,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from descartes.application.authorization import AuthorizationEngine
+from descartes.application.directory import Directory, PROFILE_FIELDS
 from descartes.application.provider_actions import InlineProviderActionRunner, ProviderActionRunner
 from descartes.domain.exceptions import DomainValidationError, NotFoundError
 from descartes.domain.iam import (
@@ -18,6 +24,7 @@ from descartes.domain.iam import (
     DriftStatus,
     ExternalIdentityLink,
     ExternalIdentityStatus,
+    ExternalUserSnapshot,
     GroupMembership,
     GroupMemberType,
     GroupRecord,
@@ -56,6 +63,7 @@ from descartes.runtime import (
 
 
 _MISSING = object()
+_Item = TypeVar("_Item")
 
 
 class IdentityLifecycleService:
@@ -66,7 +74,7 @@ class IdentityLifecycleService:
     def __init__(
         self,
         catalog: RbacCatalog,
-        store: object,
+        store: SqliteStateStore,
         provisioner: object,
         *,
         iam_config: IamConfig | None = None,
@@ -85,6 +93,7 @@ class IdentityLifecycleService:
         self.connectors = connectors or {}
         self.provider_action_runner: ProviderActionRunner | None = None
         self.authorization = AuthorizationEngine(iam_config=self.iam_config, store=store)
+        self.directory = Directory(self)
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def initialize(self) -> None:
@@ -558,6 +567,8 @@ class IdentityLifecycleService:
             occurred_at=timestamp,
         )
         try:
+            if provider_id is None:
+                self.directory.work()
             provider_results = [
                 self._run_worker_cycle_for_provider(
                     provider_id=current_provider_id,
@@ -681,7 +692,7 @@ class IdentityLifecycleService:
                 )
             )
 
-        result = {
+        result: dict[str, object] = {
             "status": "failed" if failures else "success",
             "scheduler_id": scheduler_id,
             "run_id": run_id,
@@ -1327,12 +1338,12 @@ class IdentityLifecycleService:
         groups = []
         for group in self.store.list_groups():
             summary = group.to_dict()
-            summary["org_unit_name"] = org_units.get(group.org_unit_id)
-            summary["direct_user_members"] = sum(
-                1
+            summary["org_unit_name"] = org_units.get(group.org_unit_id) if group.org_unit_id else None
+            summary["direct_user_members"] = len({
+                membership.member_id
                 for membership in memberships
                 if membership.group_id == group.group_id and membership.member_type == GroupMemberType.USER
-            )
+            })
             summary["nested_group_members"] = sum(
                 1
                 for membership in memberships
@@ -1568,9 +1579,7 @@ class IdentityLifecycleService:
     ) -> dict[str, object]:
         """Add a direct user or group member to a canonical group."""
         timestamp = occurred_at or self._utcnow()
-        group = self._require_group(group_id)
-        if not self._group_is_editable(group):
-            raise DomainValidationError("Provider-managed groups are read-only in the operator UI.")
+        group = self._require_manual_group(group_id)
         resolved_member_type = self._resolve_group_member_type(member_type)
         normalized_member_id = self._normalize_required("member_id", member_id)
         if resolved_member_type == GroupMemberType.USER:
@@ -1631,7 +1640,7 @@ class IdentityLifecycleService:
     ) -> dict[str, object]:
         """Remove a manual direct user or group member from a canonical group."""
         timestamp = occurred_at or self._utcnow()
-        group = self._require_group(group_id)
+        group = self._require_manual_group(group_id)
         resolved_member_type = self._resolve_group_member_type(member_type)
         normalized_member_id = self._normalize_required("member_id", member_id)
         existing = [
@@ -2364,6 +2373,7 @@ class IdentityLifecycleService:
             external_user_map: dict[str, str] = {}
             for snapshot in user_snapshots:
                 user = self._find_or_create_user_from_snapshot(snapshot=snapshot, actor=actor, occurred_at=occurred_at)
+                previous_link = self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
                 link = ExternalIdentityLink(
                     user_id=user.user_id,
                     provider_id=provider_id,
@@ -2373,12 +2383,7 @@ class IdentityLifecycleService:
                     status=self._external_status(snapshot.status),
                     last_synced_at=occurred_at,
                     last_profile_hash=snapshot.profile_hash(),
-                    last_outbound_hash=self.store.get_external_identity_link(
-                        user_id=user.user_id,
-                        provider_id=provider_id,
-                    ).last_outbound_hash
-                    if self.store.get_external_identity_link(user_id=user.user_id, provider_id=provider_id)
-                    else None,
+                    last_outbound_hash=previous_link.last_outbound_hash if previous_link else None,
                     metadata=self._snapshot_metadata(snapshot),
                 )
                 with self.store.transaction():
@@ -2437,6 +2442,7 @@ class IdentityLifecycleService:
                     provider_id=provider_id,
                     memberships=group_memberships,
                 )
+            self.directory.refresh()
             self._recalculate_provider_drift(provider_id=provider_id, occurred_at=occurred_at)
             self._record_sync_state(
                 provider_id=provider_id,
@@ -3046,11 +3052,14 @@ class IdentityLifecycleService:
                     )
             return result
 
+        # Never apply stale membership snapshots to an unmapped target.
+        if not any(rule.provider_id == action.provider_id and rule.target_id == payload["group_external_id"]
+                   for rule in self.iam_config.projection_rules):
+            raise DomainValidationError("Group projection is no longer configured.")
+        current = self._desired_group_memberships(action.provider_id)
         result = connector.reconcile_group_memberships(
             group_external_id=payload["group_external_id"],
-            desired_member_external_ids=set(
-                item for item in payload.get("members", "").split(",") if item
-            ),
+            desired_member_external_ids=current.get(payload["group_external_id"], set()),
             correlation_id=correlation_id,
         )
         self.store.append_audit_event(
@@ -3366,6 +3375,8 @@ class IdentityLifecycleService:
         merged = dict(current_fields)
         decisions: list[dict[str, object]] = []
         for field_name, rule in self.iam_config.field_authority.items():
+            if field_name in PROFILE_FIELDS:
+                continue
             selected_source = CONTROL_PLANE_SOURCE
             selected_value = current_fields.get(field_name)
             ordered_candidates: list[tuple[str, str]] = []
@@ -3432,7 +3443,7 @@ class IdentityLifecycleService:
         user: UserRecord,
         provider_id: ProviderId,
     ) -> list[ProjectionRule]:
-        effective_access = self._effective_permission_set(user.user_id)
+        effective_access = self._effective_permission_set(user.user_id, provider_id=provider_id)
         group_ids = self._expanded_group_ids(user.user_id)
         matches: list[ProjectionRule] = []
         for rule in self.iam_config.projection_rules:
@@ -3466,7 +3477,7 @@ class IdentityLifecycleService:
         if manager_user is not None:
             manager_link = self.store.get_external_identity_link(user_id=manager_user.user_id, provider_id=provider_id)
             manager_external_id = manager_link.external_id if manager_link else None
-        attributes: list[tuple[str, str]] = []
+        attributes = [(k, v) for k, v in metadata.items() if k in PROFILE_FIELDS]
         org_unit_relationships = [
             relationship
             for relationship in self.store.list_relationships(subject_id=user.user_id)
@@ -3500,7 +3511,7 @@ class IdentityLifecycleService:
             attributes=tuple(sorted(attributes)),
         )
 
-    def _effective_permission_set(self, user_id: str) -> set[PermissionGrant]:
+    def _effective_permission_set(self, user_id: str, *, provider_id: ProviderId | None = None) -> set[PermissionGrant]:
         grants = {grant.to_permission_grant() for grant in self._active_grants_for_user(user_id)}
         grants.update(
             PermissionGrant(
@@ -3510,12 +3521,13 @@ class IdentityLifecycleService:
                 permission=str(item["permission"]),
             )
             for item in self._relationship_derived_for_user(user_id)
+            if provider_id is None or item.get("route", provider_id.value) == provider_id.value
         )
         return grants
 
     def _expanded_group_ids(self, user_id: str) -> set[str]:
         memberships = self.store.list_group_memberships(member_id=user_id)
-        expanded = {membership.group_id for membership in memberships}
+        expanded = {m.group_id for m in memberships if m.member_type == GroupMemberType.USER}
         changed = True
         all_memberships = self.store.list_group_memberships()
         while changed:
@@ -4048,11 +4060,11 @@ class IdentityLifecycleService:
 
     def _paginate_items(
         self,
-        items: list[object],
+        items: list[_Item],
         *,
         page: int | None,
         per_page: int | None,
-    ) -> tuple[list[object], dict[str, int | bool | None]]:
+    ) -> tuple[list[_Item], dict[str, int | bool | None]]:
         total_items = len(items)
         if page is None and per_page is None:
             return items, {
@@ -4143,7 +4155,7 @@ class IdentityLifecycleService:
                 source_map.setdefault(identifier, set()).add(grant.source.value)
             for item in derived:
                 identifier = self._permission_identifier(item)
-                source_map.setdefault(identifier, set()).add("relationship")
+                source_map.setdefault(identifier, set()).add(str(item["source"]))
             records = []
             for permission in self._effective_access_for_user(user.user_id, grants=grants, relationship_derived=derived):
                 payload = permission.to_dict()
@@ -4410,6 +4422,14 @@ class IdentityLifecycleService:
             raise NotFoundError(f"User '{user_id}' was not found.")
         return user
 
+    def _require_manual_group(self, group_id: str) -> GroupRecord:
+        group = self._require_group(group_id)
+        if not self._group_is_editable(group):
+            raise DomainValidationError("Provider-managed groups are read-only in the operator UI.")
+        if self.directory.settings(group.group_id)["mode"] != "manual":
+            raise DomainValidationError("Rule-managed groups do not support manual changes.")
+        return group
+
     def _require_group(self, group_id: str) -> GroupRecord:
         group = self.store.get_group(self._normalize_required("group_id", group_id))
         if group is None:
@@ -4481,7 +4501,7 @@ class IdentityLifecycleService:
             return ExternalIdentityStatus.INACTIVE
         return ExternalIdentityStatus.UNKNOWN
 
-    def _snapshot_metadata(self, snapshot: object) -> tuple[tuple[str, str], ...]:
+    def _snapshot_metadata(self, snapshot: ExternalUserSnapshot) -> tuple[tuple[str, str], ...]:
         metadata: list[tuple[str, str]] = [
             ("username", snapshot.username),
             ("status", snapshot.status),
@@ -4496,6 +4516,7 @@ class IdentityLifecycleService:
             metadata.append(("manager", snapshot.manager_external_id))
         if snapshot.org_unit_name:
             metadata.append(("org_unit", snapshot.org_unit_name))
+        metadata.extend((k, v) for k, v in snapshot.attributes if k in PROFILE_FIELDS)
         return tuple(sorted(metadata))
 
     def _desired_metadata(self, desired: DesiredProviderUser) -> tuple[tuple[str, str], ...]:

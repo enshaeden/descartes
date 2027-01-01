@@ -34,9 +34,9 @@ def load_local_operator_auth_config(config_dir: Path) -> LocalOperatorAuthConfig
         if not isinstance(raw_roles, list) or not raw_roles:
             raise ConfigurationError(f"operator_auth.yaml users[{index}].roles must be a non-empty list.")
         roles = tuple(_require_string(role) for role in raw_roles)
-        if any(role not in {"reader", "operator"} for role in roles):
+        if any(role not in {"reader", "operator", "employee"} for role in roles):
             raise ConfigurationError(
-                f"operator_auth.yaml users[{index}].roles may only include 'reader' and 'operator'."
+                f"operator_auth.yaml users[{index}].roles may only include 'reader', 'operator' and 'employee'."
             )
         users.append(
             LocalOperatorAccount(

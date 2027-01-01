@@ -4,6 +4,8 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
+The [directory guide](docs/directory.md) covers the new Home page, employee identity mapping, group requests and simulated connectors. The operator overview is at `/dashboard`. Existing databases need the explicit version 4 migration before this version can start.
+
 Phase 6 of the next-stage roadmap formalizes schema migrations and the local multi-process runtime shape. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, the web UI plus `/api/v1` require authenticated local operator accounts, operators can retry or quarantine failed provider actions and acknowledge open drift, and runtime startup now checks schema compatibility instead of silently upgrading an existing database.
 
 ## What Problem It Models
@@ -192,8 +194,8 @@ Reviewer takeaway: remediation stays explicit and auditable. The sync console no
 
 The web UI and `/api/v1` now use a minimal local-only Basic auth model.
 
-- `GET` requests require the `reader` role.
-- Mutating requests require the `operator` role.
+- Operator `GET` requests require the `reader` role. Mapped employees can use the separate directory routes.
+- Operator mutations require the `operator` role. Directory changes use employee, manager and administrator checks.
 - Audit attribution for web and API mutations is bound to the authenticated username, not an arbitrary submitted actor string.
 
 Bootstrap configuration lives in `config/operator_auth.yaml`. To customize local accounts, replace the checked-in demo users with your own password hashes and roles.

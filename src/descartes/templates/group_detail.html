@@ -7,6 +7,7 @@
 {% endblock %}
 
 {% block header_actions %}
+  <a class="action-link" href="{{ url_for('portal.group',gid=state.group.group_id) }}">Directory group</a>
   <a class="action-link" href="#edit-group">Edit group</a>
   <a class="action-link" href="#members">Members</a>
   <a class="action-link" href="#projection">Projection</a>

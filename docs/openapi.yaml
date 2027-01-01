@@ -16,6 +16,32 @@ tags:
   - name: audit
   - name: health
 paths:
+  /api/v1/directory:
+    get:
+      summary: Search users and groups
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+      responses:
+        '200': {description: Bounded mixed directory results}
+  /api/v1/directory/{action}:
+    post:
+      summary: Perform a directory action for the authenticated caller
+      parameters:
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [join, remove, decide, create, configure, preview, publish, parse, matches, correct, route, retry]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {description: Action result or preview}
+        '400': {description: Invalid or stale request}
+        '403': {description: Insufficient authority}
   /api/v1/healthz:
     get:
       tags: [health]

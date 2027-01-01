@@ -187,6 +187,20 @@ class SqliteStateStore:
         ).fetchone()
         return self._user_from_row(row) if row else None
 
+    def search_directory(self, query: str, limit: int = 20):
+        term = query.strip().lower()
+        if not term:
+            return []
+        rows = self.connection.execute("""
+            SELECT * FROM (
+              SELECT 'user' kind, user_id id, name, email detail FROM users
+              UNION ALL SELECT 'group', group_id, name, NULL FROM groups
+            ) WHERE instr(lower(id), :q) OR instr(lower(name), :q) OR instr(lower(detail), :q)
+            ORDER BY lower(id)=:q DESC, instr(lower(name), :q)=1 DESC, lower(name), id
+            LIMIT :n
+        """, {"q": term, "n": min(max(limit, 1), 50)})
+        return [dict(row) for row in rows]
+
     def list_users(self) -> list[UserRecord]:
         """Return all users ordered by identifier."""
         rows = self.connection.execute("SELECT * FROM users ORDER BY user_id").fetchall()

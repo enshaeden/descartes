@@ -1,5 +1,30 @@
 config_version: 1
 applications:
+  # Illustrative catalog entries for the simulated application connector.
+  gitlab:
+    display_name: GitLab
+    permission_model:
+      scoped_resources:
+        project:
+          permissions: [guest, reporter, developer, maintainer]
+          resource_id_pattern: "^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$"
+          resource_id_description: Project path
+  slack:
+    display_name: Slack
+    permission_model:
+      scoped_resources:
+        workspace:
+          permissions: [member, admin]
+          resource_id_pattern: "^[A-Za-z0-9_-]+$"
+          resource_id_description: Workspace name
+  aws:
+    display_name: AWS
+    permission_model:
+      scoped_resources:
+        account:
+          permissions: [read, admin]
+          resource_id_pattern: "^[0-9]{12}$"
+          resource_id_description: Twelve digit account ID
   control_plane:
     display_name: Identity Control Plane
     permission_model:

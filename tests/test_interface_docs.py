@@ -151,6 +151,7 @@ def _api_http_routes(*, config_dir: Path, database_path: Path) -> set[tuple[str,
 
 def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, set[str]]]:
     source = _read(project_root / "src" / "descartes" / "web.py")
+    source += "\n" + _read(project_root / "src" / "descartes" / "interfaces" / "portal.py")
     module = ast.parse(source)
     routes: dict[tuple[str, str], dict[str, set[str]]] = {}
 
@@ -163,7 +164,7 @@ def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, se
             if isinstance(decorator, ast.Call)
             and isinstance(decorator.func, ast.Attribute)
             and isinstance(decorator.func.value, ast.Name)
-            and decorator.func.value.id == "app"
+            and decorator.func.value.id in {"app", "portal"}
             and decorator.func.attr in {"get", "post", "put", "patch", "delete"}
             and decorator.args
             and isinstance(decorator.args[0], ast.Constant)
@@ -196,6 +197,8 @@ def _http_route_inputs(project_root: Path) -> dict[tuple[str, str], dict[str, se
         for decorator in decorators:
             method = decorator.func.attr.upper()
             path = decorator.args[0].value
+            if path.startswith("/api/v1/"):
+                continue
             routes[(method, path)] = {
                 "path": set(PATH_PLACEHOLDER_PATTERN.findall(path)),
                 "query": set(query_params),

@@ -12,7 +12,7 @@ from descartes.domain.exceptions import ConfigurationError
 from descartes.runtime import RuntimeRole
 
 
-LATEST_SCHEMA_VERSION = 3
+LATEST_SCHEMA_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -82,6 +82,7 @@ class SqliteSchemaManager:
                 apply=self._migration_canonical_iam_tables,
             ),
             SchemaMigration(version=3, name="worker_runtime_tables", apply=self._migration_worker_runtime_tables),
+            SchemaMigration(version=4, name="directory_workflows", apply=self._directory_workflows),
         )
 
     def initialize(self) -> SchemaMigrationResult:
@@ -417,6 +418,41 @@ class SqliteSchemaManager:
             ON provider_action_outbox (provider_id, status, next_attempt_at);
             """
         )
+
+    def _directory_workflows(self) -> None:
+        statements = (
+            """CREATE TABLE IF NOT EXISTS group_managers (
+                group_id TEXT REFERENCES groups ON DELETE CASCADE,
+                user_id TEXT REFERENCES users, PRIMARY KEY(group_id,user_id))""",
+            """CREATE TABLE IF NOT EXISTS enrollment (
+                group_id TEXT PRIMARY KEY REFERENCES groups ON DELETE CASCADE,
+                mode TEXT NOT NULL, rule TEXT NOT NULL, destination TEXT NOT NULL,
+                policy TEXT NOT NULL DEFAULT 'direct', minimum TEXT NOT NULL DEFAULT 'direct',
+                revision INTEGER NOT NULL DEFAULT 1)""",
+            """CREATE TABLE IF NOT EXISTS group_bindings (
+                group_id TEXT PRIMARY KEY REFERENCES groups ON DELETE CASCADE,
+                app TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+                permission TEXT NOT NULL, route TEXT NOT NULL,
+                UNIQUE(app,resource_type,resource_id,permission))""",
+            """CREATE TABLE IF NOT EXISTS access_requests (
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL,
+                requester TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                created TEXT NOT NULL, decided_by TEXT, decided_at TEXT)""",
+            """CREATE UNIQUE INDEX IF NOT EXISTS open_requests
+                ON access_requests(kind,subject,requester) WHERE status='pending'""",
+            """CREATE TABLE IF NOT EXISTS portal_settings (
+                kind TEXT, name TEXT, value TEXT NOT NULL, PRIMARY KEY(kind,name))""",
+            """CREATE TABLE IF NOT EXISTS deliveries (
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL,
+                data TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+                attempts INTEGER NOT NULL DEFAULT 0, next_run INTEGER DEFAULT 0,
+                result TEXT NOT NULL DEFAULT '')""",
+            """CREATE TABLE IF NOT EXISTS simulated_access (
+                subject TEXT, app TEXT, resource_type TEXT, resource_id TEXT, permission TEXT,
+                PRIMARY KEY(subject,app,resource_type,resource_id,permission))""",
+        )
+        for statement in statements:
+            self.connection.execute(statement)
 
     def _migration_worker_runtime_tables(self) -> None:
         self.connection.executescript(

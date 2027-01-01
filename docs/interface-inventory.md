@@ -13,7 +13,7 @@ This repository exposes more than one operator interface. Reviewers need an exac
 The inventory follows the implementation rather than presenting an aspirational interface model.
 
 - CLI commands are documented from `src/descartes/cli.py`.
-- HTML routes are documented from `src/descartes/web.py`.
+- HTML routes are documented from `src/descartes/web.py` and `src/descartes/interfaces/portal.py`. See the [directory guide](directory.md) for action fields.
 - `/api/v1` is intentionally excluded from the route inventory here.
 - The CLI, UI, and JSON API all call the same `IdentityLifecycleService`.
 
@@ -104,8 +104,16 @@ Unless noted otherwise, these routes are intended for browser-driven local opera
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/` | Render the lightweight operator overview page with status summaries and workflow entry points. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
-| `GET` | `/dashboard` | Preserve the legacy dashboard URL. | None. | Redirect to `/`. | No. | Browser/UI only. | Internal legacy alias. | None directly. |
+| `GET` | `/` | Search people and groups. | Query param: `q` | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/dashboard` | Operator overview. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/users` | Employee directory. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/groups` | Group directory. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/users/<uid>` | Employee profile. | Path param: `uid` Query param: `tab` | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/groups/<gid>` | Membership and settings. | Path param: `gid` | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/new` | Propose a group. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/directory/requests` | Review requests. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `GET` | `/admin` | Routes and alerts. | None. | HTML or action result. | No. | Browser/UI only. | Internal UI route. | Directory or operator service. |
+| `POST` | `/directory/actions/<action>` | Submit a directory action. | Path param: `action` Form fields: `_csrf_token` plus action-specific payload described in the directory guide. | HTML or action result. | Yes. | Browser/UI only. | Internal UI route. | Directory or operator service. |
 
 ### User routes
 

@@ -4,6 +4,8 @@
 
 This document describes the versioned JSON API exposed under `/api/v1`. It is the programmatic interface for the same control-plane behavior used by the CLI and the server-rendered web UI.
 
+The [directory guide](directory.md) documents the employee routes under `/api/v1/directory`, including request fields and authorization.
+
 ## Problem space
 
 Operators and local automation need an HTTP surface for lifecycle and reconciliation workflows without coupling to internal Python method shapes or browser-oriented form routes. The API exists to expose the implemented control-plane behavior without widening the system boundary beyond what the service already supports.
