@@ -185,16 +185,17 @@ def requests_for_viewer():
             if row["kind"] == "join"
             else viewer.admin
         )
-        if row["kind"] == "create" and row["status"] == "pending":
-            try:
+        if row["status"] != "pending":
+            continue
+        try:
+            if row["kind"] == "create":
                 row.update(d.creation_review(row["id"], row["data"]))
-            except IdentityLifecycleError:
-                row["route"] = None
-        if row["kind"] == "rule" and row["status"] == "pending":
-            try:
-                row["impact"] = d.preview(row["subject"], row["data"]["rule"])
-            except IdentityLifecycleError as exc:
-                row["preview_error"] = str(exc)
+            elif row["kind"] == "rule":
+                row["impact"] = d.review_rule(
+                    row["subject"], row["data"], requester=row["requester"]
+                )
+        except IdentityLifecycleError as exc:
+            row["preview_error"] = str(exc)
     return result
 
 

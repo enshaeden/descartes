@@ -917,3 +917,71 @@ def test_ticket_deduplication_is_opt_in():
     assert TicketWebhook(url).deduplicates is False
     for enabled in (False, True):
         assert TicketWebhook(url, deduplicates=enabled).deduplicates is enabled
+
+
+def test_legacy_creation_rule_shows_validation_error_instead_of_route_error(
+    directory, portal_client
+):
+    d = directory
+    d.command(ADMIN, "route", dict(app="github", route="simulated"))
+    spec = dict(SPEC, mode="descartes", rule='title = "' + "x" * 1010 + '"')
+    d.submit(JANE, "create", GID, spec)
+    for path in ("/admin", "/directory/requests"):
+        page = portal_client.get(path, headers=ADMIN_HEADERS)
+        assert page.status_code == 200
+        assert "Limit rules to 1000 characters." in page.text
+        assert "Configure a matching connector" not in page.text
+        assert 'value="approved" disabled' in page.text
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"minimum": "review"}, "preview is out of date"),
+        ({"managers": ["sun", "jac"]}, "Requester no longer manages this group"),
+    ],
+)
+def test_stale_rule_review_disables_approval_and_allows_denial(
+    directory, portal_client, changes, reason
+):
+    d = directory
+    activate(d, mode="descartes", rule='department = "IT"')
+    settings = dict(group_id=GID, managers=["jill", "sun"], policy="review")
+    d.command(ADMIN, "configure", settings)
+    draft = dict(group_id=GID, rule='department = "Support"')
+    draft["version"] = d.command(JILL, "preview", draft)["version"]
+    rid = d.command(JILL, "publish", draft)["request_id"]
+    d.command(ADMIN, "configure", {**settings, **changes})
+    page = portal_client.get("/admin", headers=ADMIN_HEADERS)
+    assert 'value="approved" disabled' in page.text
+    assert reason in page.text
+    with pytest.raises(DomainValidationError, match=reason):
+        d.command(ADMIN, "decide", dict(id=rid, decision="approved"))
+    d.command(ADMIN, "decide", dict(id=rid, decision="denied"))
+
+
+def test_custom_ticket_hook_requires_explicit_true_for_retries(directory):
+    d = directory
+    calls = []
+
+    def hook(report, key):
+        calls.append(key)
+        raise TimeoutError
+
+    hook.deduplicates = "false"
+    d.webhooks["team"] = hook
+    activate(d, mode="descartes", rule='department = "Support"', destination="team")
+    job = d.command(JANE, "correct", dict(group_id=GID, details="Review"))[
+        "delivery_id"
+    ]
+    d.work()
+    assert (
+        d.one("SELECT status FROM deliveries WHERE id=?", job)["status"] == "attention"
+    )
+    with pytest.raises(DomainValidationError):
+        d.command(ADMIN, "retry", dict(id=job))
+    hook.deduplicates = True
+    d.command(ADMIN, "retry", dict(id=job))
+    hook.deduplicates = "false"
+    d.work()
+    assert calls == [str(job)]
