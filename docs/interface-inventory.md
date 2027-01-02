@@ -13,19 +13,20 @@ This repository exposes more than one operator interface. Reviewers need an exac
 The inventory follows the implementation rather than presenting an aspirational interface model.
 
 - CLI commands are documented from `src/descartes/cli.py`.
-- HTML routes are documented from `src/descartes/web.py`.
+- HTML routes are documented from `src/descartes/web.py` and `src/descartes/interfaces/portal.py`. See the [directory guide](directory.md) for action fields.
 - `/api/v1` is intentionally excluded from the route inventory here.
 - The CLI, UI, and JSON API all call the same `IdentityLifecycleService`.
 
 Interface categories:
 
 - CLI: local scripted workflows, JSON output, non-zero exit on `IdentityLifecycleError`.
-- HTML UI: browser-oriented operator flows with form posts and redirect behavior.
+- The HTML UI serves the employee directory and the operator console.
 - Internal service API: in-process control-plane surface documented in [`service-api.md`](./service-api.md).
 
 ## Key capabilities
 
 - Local lifecycle and sync workflows through the CLI.
+- Employee profiles, group enrollment, manager approvals and administrator review through the portal.
 - Search-first operator pages for users, groups, permissions, compare, sync, and audit.
 - Explicit UI mutation routes for lifecycle, manual grants, break-glass, membership edits, and narrow remediation.
 - Minimal unversioned health probing through `/healthz`.
@@ -44,9 +45,9 @@ CLI parser / HTML route
 Boundary notes:
 
 - Treat the CLI as a supported local automation surface.
-- Treat the HTML routes as implementation detail for the local operator console.
+- Use HTML routes for browser interaction and the versioned API for HTTP automation.
 - Use `/api/v1` for programmatic HTTP integrations instead of scraping or automating HTML form routes.
-- The web UI and `/api/v1` now require local Basic auth. `GET` requests require the `reader` role, and mutating requests require the `operator` role.
+- The public health probes and static assets bypass Basic authentication. Operator reads require `reader` and writes require `operator`. The portal accepts readers, administrators and active mapped employees. See [directory permissions](directory.md#identity-and-permissions).
 
 ## Usage
 
@@ -100,12 +101,22 @@ HTTP route notes:
 
 Unless noted otherwise, these routes are intended for browser-driven local operator workflows rather than machine-to-machine integrations.
 
-### Overview and retained compatibility routes
+### Directory and operator overview
+
+The [demo launcher](directory.md#test-the-three-roles) runs three copies of the Flask app against one temporary database. It is separate from the CLI subcommands. The portal routes live in `interfaces/portal.py`. The operator overview remains in `web.py`.
 
 | Method | Path | Purpose | Expected input source | Response type | CSRF required | Intended use | Stability | Related service methods |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `GET` | `/` | Render the lightweight operator overview page with status summaries and workflow entry points. | None. | HTML render. | No. | Browser/UI only. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
-| `GET` | `/dashboard` | Preserve the legacy dashboard URL. | None. | Redirect to `/`. | No. | Browser/UI only. | Internal legacy alias. | None directly. |
+| `GET` | `/` | Search people and groups. | Query param: `q` | HTML. | No. | Directory viewer. | Internal UI route. | `store.search_directory` |
+| `GET` | `/dashboard` | Operator overview. | None. | HTML. | No. | Reader. | Internal UI route. | `list_users`, `list_sync_status`, `show_audit` |
+| `GET` | `/directory/users` | Employee directory. | None. | HTML. | No. | Directory viewer. | Internal UI route. | `store.list_users` |
+| `GET` | `/directory/groups` | Group directory. | None. | HTML. | No. | Directory viewer. | Internal UI route. | `store.list_groups` |
+| `GET` | `/directory/users/<uid>` | Employee profile. | Path param: `uid` Query param: `tab` | HTML. | No. | Directory viewer. | Internal UI route. | `directory.profile` |
+| `GET` | `/directory/groups/<gid>` | Membership and settings. | Path param: `gid` | HTML. | No. | Directory viewer. | Internal UI route. | `directory.members` |
+| `GET` | `/directory/new` | Propose a group. | None. | HTML. | No. | Mapped employee or administrator. | Internal UI route. | `list_applications` |
+| `GET` | `/directory/requests` | Review requests. | None. | HTML. | No. | Mapped employee or administrator. | Internal UI route. | `requests_for_viewer` |
+| `GET` | `/admin` | Routes, approvals and delivery backlog. | Query params: `page`, `status` | HTML. | No. | Administrator. | Internal UI route. | `requests_for_viewer` |
+| `POST` | `/directory/actions/<action>` | Submit a directory action. | Path param: `action` Form fields: `_csrf_token` plus action-specific payload described in the directory guide. | Redirect after changes, HTML for preview, JSON for parse and matches. | Yes. | Action-specific authority. | Internal UI route. | `directory.command`, `parse_rule`, `directory.match` |
 
 ### User routes
 

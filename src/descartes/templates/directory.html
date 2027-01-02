@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% macro form(action, group='', cls='') %}
+<form class="portal-form {{ cls }}" method="post" action="/directory/actions/{{ action }}">
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+  {% if group %}<input type="hidden" name="group_id" value="{{ group }}">{% endif %}
+  {{ caller() }}
+</form>
+{% endmacro %}
+{% macro person(u) %}<a href="{{ url_for('portal.person',uid=u.user_id) }}">{{ u.name }}</a>{% endmacro %}
+{% macro group_link(x) %}<a href="{{ url_for('portal.group',gid=x.group_id) }}">{{ x.name }}</a>{% endmacro %}
+{% macro picker(name, label, selected=[]) %}
+<label>{{ label }}
+<select multiple size="5" name="{{ name }}" {% if name=='managers' %}required{% endif %}>
+{% for u in users %}<option value="{{ u.user_id }}" {% if u.user_id in selected %}selected{% endif %}>{{ u.name }} · {{ u.email or u.user_id }}</option>{% endfor %}
+</select></label>
+{% endmacro %}
+{% macro destination(value='') %}
+<label>Correction destination<select name="destination">
+<option value="">Administrator review</option>
+{% for key in destinations %}<option {% if key==value %}selected{% endif %}>{{ key }}</option>{% endfor %}
+</select></label>
+{% endmacro %}
+{% macro editor(value='department = "Identity"') %}
+<div class="rule-editor" data-fields="{{ fields|tojson|forceescape }}">
+  <div class="line"><strong>Enrollment rule</strong>
+    <button type="button" class="secondary-button" data-switch>Visual builder</button>
+  </div>
+  <div data-tree hidden></div>
+  <label>Advanced expression<textarea name="rule" maxlength="1000">{{ value }}</textarea></label>
+  <small>Combine comparisons with AND, OR and parentheses. Fields include {{ fields|join(', ') }}.</small>
+  <output role="alert"></output>
+</div>
+{% endmacro %}
+{% macro decide(id,blocked=false,version=none) %}
+{% call form('decide','','line') %}
+<input type="hidden" name="id" value="{{ id }}">
+{% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
+<button name="decision" value="approved" {% if blocked %}disabled{% endif %}>Approve</button>
+<button name="decision" value="denied" class="secondary-button">Deny</button>
+{% endcall %}
+{% endmacro %}
+{% block content %}
+<div class="directory {{ view }}">
+{% if view=='home' %}
+<form role="search" class="search-box">
+  <input autofocus type="search" name="q" placeholder="Search users and groups" aria-label="Search users and groups" value="{{ query }}">
+  <button>Search</button>
+</form>
+{% if query %}
+<section class="panel"><h3>Results</h3>
+  {% for r in results %}
+  <div class="line entry">
+  <a href="{{ url_for('portal.person',uid=r.id) if r.kind=='user' else url_for('portal.group',gid=r.id) }}">{{ r.name }}</a>
+  <small>{{ r.kind|title }} · {{ r.detail or r.id }}</small></div>
+  {% else %}No people or groups matched. Try another name or ID.{% endfor %}
+</section>
+{% endif %}
+<section class="panel"><h3>Wiki</h3>
+<details><summary>Understanding group names</summary>Application names combine system, resource and permission. Check the group page for the exact resource.</details>
+<details><summary>How to compare my access</summary>Check Member of on both profiles. Pending requests grant no access. {% if 'reader' in g.operator_principal.roles %}<a href="{{ url_for('compare_page') }}">Compare access</a>{% endif %}</details>
+<details><summary>Requesting access</summary>Open a <a href="{{ url_for('portal.groups') }}">group</a> to request membership or report an eligibility issue.</details>
+<details><summary>Making a new group</summary>Choose two active managers and send the proposal for administrator approval. {% if viewer.user_id or viewer.admin %}<a href="{{ url_for('portal.new') }}">Create group</a>{% endif %}</details>
+<details><summary>Update my details</summary>Contact your identity provider administrator to correct your profile. Check the result after the next sync.</details>
+</section>
+{% elif view in ('people','groups') %}
+<section class="panel">
+<div class="line"><label>Filter {{ page_title|lower }}<input type="search" data-filter></label>
+{% if view=='groups' and (viewer.user_id or viewer.admin) %}<a class="button-link" href="{{ url_for('portal.new') }}">Create group</a>{% endif %}</div>
+{% for u in users %}<div class="line entry">{{ person(u) }} <small>{{ u.email or u.user_id }} · {{ u.department }}</small></div>{% endfor %}
+{% for x in groups %}<div class="line entry">{{ group_link(x) }} <small>{{ x.source }}</small></div>{% endfor %}
+{% if not users and not groups %}No records yet.{% endif %}
+</section>
+{% elif view=='person' %}
+<section class="panel"><div class="line"><strong>{{ profile.email or profile.user_id }}</strong><small>{{ profile.status|title }}</small></div>
+<dl class="facts">{% for key,label in [('title','Title'),('start_date','Start date'),('gitlab','GitLab'),('manager_name','Manager'),('skip_manager','Skip manager'),('department','Department'),('team','Team'),('subteam','Subteam')] %}
+<div><dt>{{ label }}</dt><dd>{{ profile.get(key) or (profile.manager if key=='manager_name' else '—') }}</dd></div>
+{% endfor %}</dl></section>
+<section class="panel"><nav class="tabs"><a href="?tab=member" aria-current="{{ 'false' if owners else 'page' }}">Member of</a><a href="?tab=owned" aria-current="{{ 'page' if owners else 'false' }}">Owner of</a></nav>
+{% for x in (owned if owners else memberships) %}<div class="line entry">{{ group_link(x) }} <small>{{ x.status or 'Manager' }}</small></div>{% else %}No groups to show.{% endfor %}
+</section>
+{% elif view=='group' %}
+<section class="panel">
+<div class="line"><div>Managers &nbsp; {% for m in managers %}{{ person(m) }}{{ ', ' if not loop.last }}{% else %}Unassigned{% endfor %}</div>
+{% if can_join and settings.mode=='manual' %}{% call form('join',gid) %}<button>Request access</button>{% endcall %}{% endif %}</div>
+<p>Enrollment · {{ settings.mode|title }} {% if settings.rule %}<code>{{ settings.rule }}</code>{% endif %}</p>
+{% if rule_error %}<p role="alert">Enrollment paused. Correct the rule and publish it again. {{ rule_error }}</p>{% endif %}
+{% if binding %}<small>{{ binding.app }} / {{ binding.resource_id }} / {{ binding.permission }} · {{ provisioning }}</small>{% endif %}
+{% if projection %}
+{% call form('approve_projection',gid) %}
+<p>Review {{ 'live' if projection.config.live_projection else 'simulated' }} {{ projection.config.route }} targets · {{ projection.config.targets|join(', ') }}</p>
+<p>Users with this permission · {{ projection.subjects|join(', ') or 'None' }}</p>
+<input type="hidden" name="version" value="{{ projection.version }}"><button>Approve projection</button>
+{% endcall %}
+{% endif %}
+{% if viewer.user_id and settings.mode!='manual' %}<details><summary>Request eligibility correction</summary>
+{% call form('correct',gid) %}<label>What needs correcting?<textarea required name="details" maxlength="2000"></textarea></label>
+<button>Send to {{ settings.destination or 'administrators' }}</button>{% endcall %}</details>{% endif %}
+</section>
+<section class="panel"><div class="line"><h3>Members · {{ members|length }}</h3>{% if manages or viewer.admin %}<a href="#management">Manage group</a>{% endif %}</div>
+<div class="table-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Join date</th><th>Status</th></tr></thead>
+<tbody>{% for u in members+pending %}
+<tr><td>{{ person(u) }}</td><td>{{ u.email or '—' }}</td><td>{{ u.joined[:10] if u.joined else '—' }}</td>
+<td>{% if u.id %}Pending{% if manages %}{{ decide(u.id) }}{% endif %}{% else %}Active
+{% if manages and settings.mode=='manual' and u.user_id in manual_ids and u.user_id not in manager_ids %}
+{% call form('remove',gid) %}<input type="hidden" name="member_id" value="{{ u.user_id }}"><button class="secondary-button">Remove</button>{% endcall %}
+{% endif %}{% endif %}</td></tr>
+{% endfor %}</tbody></table></div></section>
+{% if manages or viewer.admin %}
+<section class="panel" id="management"><h3>Manage group</h3>
+{% call form('configure',gid) %}
+{{ picker('managers','Managers · select at least two',manager_ids) }}
+<small>Hold Command or Ctrl to select several. Saving replaces the manager list immediately. {{ 'The provider controls membership.' if settings.mode in ['okta','entra'] else 'New managers receive group access.' }}</small>
+{% if settings.mode=='manual' %}<label class="toggle"><input type="checkbox" name="keep" value="yes"> Keep outgoing managers as ordinary members</label>
+{% elif settings.mode=='descartes' %}
+<p>After removal as manager</p>
+{% for m in managers %}<div>{{ m.name }} · {{ 'Remains eligible' if m.user_id in qualifying else 'Membership ends' }}</div>{% endfor %}
+{% for key,label in [('minimum','Administrator limit'),('policy','Editing policy')] %}
+{% if viewer.admin or key=='policy' %}<label>{{ label }}<select name="{{ key }}">{% for option in policies %}
+<option value="{{ option }}" {% if settings[key]==option %}selected{% endif %} {% if not viewer.admin and loop.index0 < policies.index(settings.minimum) %}disabled{% endif %}>{{ ['Publish directly','Administrator approval','Administrators only'][loop.index0] }}</option>
+{% endfor %}</select></label>{% endif %}{% endfor %}
+{% else %}<p>Membership follows the external provider.</p>{% endif %}
+{% if settings.mode!='manual' %}{{ destination(settings.destination) }}{% endif %}
+<button>Save group settings</button>
+{% endcall %}
+{% if settings.mode=='descartes' and (viewer.admin or settings.policy!='admin') %}
+{% call form('preview',gid) %}{{ editor(settings.rule) }}<button>Preview changes</button>{% endcall %}
+{% endif %}
+</section>{% endif %}
+{% elif view=='preview' %}
+<section class="panel"><code>{{ draft.rule }}</code><p>Added · {{ preview.added|join(', ') or 'None' }}</p><p>Removed · {{ preview.removed|join(', ') or 'None' }}</p>
+{% call form('publish',draft.group_id) %}
+<input type="hidden" name="rule" value="{{ draft.rule }}"><input type="hidden" name="version" value="{{ preview.version }}"><button>{{ 'Submit for approval' if review else 'Publish rule' }}</button>
+{% endcall %}</section>
+{% elif view=='new' %}
+<section class="panel">
+{% call form('create','','create-form') %}
+<div class="facts">
+<label>System<select name="app">{% for a in apps %}<option value="{{ a.app_id }}" {% if a.app_id=='gitlab' %}selected{% endif %} data-resources="{{ a.scoped_resources|tojson|forceescape }}">{{ a.display_name }}</option>{% endfor %}</select></label>
+<label>Resource name<input required name="resource_id" maxlength="160"></label>
+<label>Permission<select required name="permission"></select></label>
+</div><input type="hidden" name="resource_type"><output class="name-preview"></output>
+{{ picker('managers','Managers · select at least two') }}
+<label>Enrollment<select name="mode">{% for mode in modes %}<option value="{{ mode }}">{{ mode|title }}{{ ' rule' if mode!='manual' }}</option>{% endfor %}</select></label>
+<fieldset data-mode="manual">{{ picker('members','Initial members') }}</fieldset>
+<fieldset data-mode="descartes">{{ editor() }}<button type="button" data-match>Preview matches</button><output data-matches></output></fieldset>
+<fieldset data-mode="external"><label>Provider group<select name="external" required>{% for x in sources %}<option value="{{ x.group_id }}" data-provider="{{ x.provider_id.value }}">{{ x.name }}</option>{% endfor %}</select></label></fieldset>
+<fieldset data-mode="rules">{{ destination() }}</fieldset>
+<button>Submit request</button>
+{% endcall %}</section>
+{% elif view in ('requests','admin') %}
+{% if view=='admin' %}
+<section class="panel"><h3>Provisioning routes for new groups</h3>
+{% for a in apps %}{% call form('route','','line') %}
+<input type="hidden" name="app" value="{{ a.app_id }}"><label>{{ a.display_name }}
+<select name="route"><option disabled {% if not routes[a.app_id] %}selected{% endif %}>Not configured</option>
+{% for r in ['simulated','okta','entra'] %}<option value="{{ r }}" {% if routes[a.app_id]==r %}selected{% endif %}>{{ r|title }}</option>{% endfor %}</select></label><button>Save route</button>
+{% endcall %}{% endfor %}
+<small>Provider routes require an exact permission mapping. Simulated routes use local records only.</small></section>
+<section class="panel"><h3>Correction destinations</h3>{{ destinations|join(', ') or 'No webhooks configured. Reports will appear in Deliveries for administrator review.' }}</section>
+<section class="panel"><h3>Fewer than two active managers</h3>{% for x in alerts %}<div class="line entry">{{ group_link(x) }} <span>{{ x.n }} active</span></div>{% else %}No alerts.{% endfor %}</section>
+{% endif %}
+<section class="panel"><h3>Group requests</h3>
+{% for r in items %}
+<article class="entry"><div class="line"><strong>#{{ r.id }} · {{ r.kind|title }} · {{ r.subject }}</strong><span>{{ r.status|title }}</span></div>
+<p>Requested by {{ r.requester }}</p>
+{% if r.status=='approved' and r.kind=='create' %}<a href="{{ url_for('portal.group',gid=r.subject) }}">View group and provisioning</a>{% endif %}
+{% if r.kind=='create' %}<p>{{ r.data.app }} / {{ r.data.resource_id }} / {{ r.data.permission }} · {{ r.data.mode }}</p>
+<p>Managers · {{ r.data.managers|join(', ') }}<br>Initial members · {{ r.data.members|join(', ') or 'None' }}</p>
+{% if r.status=='pending' %}<p>{{ r.route or 'Activation blocked. Configure a matching connector.' }}{% if r.targets %} · {{ 'Live' if r.live_projection else 'Simulated' }} projection{% endif %}</p>{% endif %}{% endif %}
+{% if r.data.rule %}<p><code>{{ r.data.rule }}</code></p>{% endif %}
+{% if r.initial_members is defined %}<p>Effective initial members · {{ r.initial_members|join(', ') or 'None' }}</p>{% endif %}
+{% if r.targets %}<p>Provider targets · {{ r.targets|join(', ') }}</p>{% endif %}
+{% if r.impact %}<p>Added · {{ r.impact.added|join(', ') or 'None' }}<br>Removed · {{ r.impact.removed|join(', ') or 'None' }}</p>{% endif %}
+{% if r.data.destination %}<p>Corrections · {{ r.data.destination }}</p>{% endif %}
+{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.kind=='create' and not r.route,r.version) }}{% endif %}</article>
+{% else %}No requests.{% endfor %}</section>
+<section class="panel"><h3>{{ 'Deliveries' if viewer.admin else 'Eligibility corrections' }}</h3>
+{% if view=='admin' %}
+<nav class="line" aria-label="Delivery filters">
+{% for value in ['', 'attention', 'queued', 'running', 'delivered', 'superseded'] %}
+<a href="{{ url_for('portal.admin',status=value) }}" {% if status==value %}aria-current="page"{% endif %}>{{ value|title or 'All' }}{% if value=='attention' %} ({{ attention }}){% endif %}</a>
+{% endfor %}
+</nav>
+<div class="line">
+{% if page>1 %}<a href="{{ url_for('portal.admin',status=status,page=page-1) }}">Previous</a>{% endif %}
+<span>{{ count }} deliveries · Page {{ page }} of {{ pages }}</span>
+{% if page<pages %}<a href="{{ url_for('portal.admin',status=status,page=page+1) }}">Next</a>{% endif %}
+</div>
+{% endif %}
+{% for j in jobs %}<div class="entry line"><span>#{{ j.id }} · {{ j.target or 'Administrator review' }} · {{ j.status }}</span>
+{% if j.result.startswith('https://') %}<a href="{{ j.result }}" rel="noreferrer">View ticket</a>{% elif j.status=='attention' %}Administrator review required{% else %}{{ j.result }}{% endif %}
+{% if view=='admin' and j.status=='attention' %}
+{% if j.kind=='correction' %}<details><summary>Review report</summary>{{ j.data }}</details>{% endif %}{% call form('retry') %}<input type="hidden" name="id" value="{{ j.id }}"><button>Retry delivery</button>{% endcall %}{% endif %}</div>{% else %}No deliveries.{% endfor %}</section>
+{% endif %}
+</div>
+<script defer src="{{ url_for('static',filename='directory.js') }}"></script>
+{% endblock %}

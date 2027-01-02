@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
+
+from descartes.infrastructure.connectors.tickets import TicketWebhook
 from typing import Literal
 
 from descartes.application.provider_actions import InlineProviderActionRunner
@@ -59,4 +63,6 @@ def build_service(
             max_attempts=service.MAX_PROVIDER_ACTION_ATTEMPTS,
         )
     )
+    for name, options in json.loads(os.environ.get("DESCARTES_TICKET_DESTINATIONS", "{}")).items():
+        service.directory.webhooks[name] = TicketWebhook(**options)
     return service

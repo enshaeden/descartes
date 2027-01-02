@@ -11,6 +11,7 @@ from pathlib import Path
 
 from flask import Flask, abort, current_app, flash, g, redirect, render_template, request, session, url_for
 
+from descartes.interfaces.portal import portal, resolve_viewer
 from descartes.api import create_api_blueprint, json_error_response
 from descartes.bootstrap import build_service
 from descartes.cli import CONFIG_DIR_HELP, DB_PATH_HELP, DEFAULT_DB_PATH
@@ -39,6 +40,7 @@ def create_app(
         or os.environ.get("DESCARTES_SECRET_KEY")
         or secrets.token_urlsafe(32)
     )
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
@@ -55,6 +57,8 @@ def create_app(
     app.extensions["operator_principal_resolver"] = principal_resolver or LocalBasicPrincipalResolver(
         load_local_operator_auth_config(resolved_config_dir)
     )
+    app.config["DIRECTORY_IDENTITIES"] = json.loads(os.environ.get("DESCARTES_IDENTITIES", "{}"))
+    app.register_blueprint(portal)
     app.register_blueprint(create_api_blueprint())
     logger = logging.getLogger("descartes.web")
     navigation = [
@@ -149,9 +153,18 @@ def create_app(
 
     @app.before_request
     def enforce_operator_auth() -> object | None:
-        """Require authenticated reader access for reads and operator access for mutations."""
+        """Resolve employee identity separately from the existing operator role checks."""
         if request.endpoint == "static" or request.path in {"/healthz", "/api/v1/healthz"}:
             return None
+        principal = resolve_request_principal(requested_actor=None, default_actor="web.ui")
+        if principal.is_authenticated:
+            g.viewer = resolve_viewer(service.directory, principal)
+            if g.viewer.user_id:
+                g.display_name = service.directory.profile(g.viewer.user_id)["name"]
+            if request.blueprint == "portal":
+                if "reader" in principal.roles or g.viewer.admin or g.viewer.user_id:
+                    return None
+                return _forbidden_response(is_api=_is_api_request(), message="No active directory account.")
         required_role = "reader" if request.method in {"GET", "HEAD", "OPTIONS"} else "operator"
         return require_request_role(required_role)
 
@@ -249,7 +262,7 @@ def create_app(
             405,
         )
 
-    @app.get("/")
+    @app.get("/dashboard")
     def overview():
         """Render the operator overview page."""
         users = service.list_users()
@@ -285,11 +298,6 @@ def create_app(
             audit_summary=_summarize_audit_events(audit_events),
             workflow_links=_overview_workflow_links(sync_status=sync_status),
         )
-
-    @app.get("/dashboard")
-    def dashboard_redirect():
-        """Preserve the legacy dashboard URL."""
-        return redirect(url_for("overview"))
 
     @app.get("/users")
     def users_page():

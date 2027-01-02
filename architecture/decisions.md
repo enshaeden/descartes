@@ -210,6 +210,60 @@ Tradeoffs:
 - Relationship evaluation requires additional graph state and traversal.
 - The current policy model is pragmatic, not a general authorization language.
 
+### Decision 13 — Resolve management rights per group
+
+The portal maps an authenticated account to an active user ID before applying group-specific checks. A manager assignment authorizes decisions for that group. It does not grant access to the operator console. An administrator can restore manager assignments and review group proposals. To approve a manual join, that administrator must also manage the group.
+
+Keep assignments in `group_managers` separate from membership sources. Manual and Descartes groups include active managers in membership. For externally controlled groups the source provider determines eligibility, so a manager can work without receiving the permission. Require two distinct active managers on save. A later deactivation can leave fewer than two, which raises an Admin alert. One remaining manager can still approve joins.
+
+The legacy operator membership service rejects changes to enrolled groups, including nested additions. Group metadata retains its own edit policy. The operator read model aggregates sources by user so a manager who also matches the rule appears once. Canonical lifecycle changes update eligibility and queue delivery before the transaction commits.
+
+Directory profiles and group pages expose pending joins to other directory viewers. Request details and correction reports have narrower audiences. This distinction matters when choosing which employees can browse the directory.
+
+### Decision 14 — Commit approval and access intent together
+
+The portal routes share `Directory.command`. It starts a SQLite `BEGIN IMMEDIATE` transaction before checking authority. This serializes competing decisions. A partial unique index permits only one pending request for each kind, subject and requester. Duplicate submissions and failed validations roll back.
+
+A creation proposal contains the scoped grant, enrollment settings, managers and initial members. The administrator reviews a version derived from the request ID, proposal, resolved route, projection targets, matching users and effective initial members. Approval checks that version and the catalog inside the write transaction. A stale review leaves the proposal pending until an administrator reviews it again. It creates the group, records a unique binding, assigns managers, reconciles membership and stages delivery in the same transaction. A missing route leaves the request pending. A later route change applies to future activations. Existing bindings retain their route.
+
+Rule publication compares a fresh membership preview with the submitted version. A change to the expression, enrollment revision, current membership or proposed membership invalidates the preview. Review also requires the original requester to still manage the group. This protects the reviewer from applying an outdated membership change at the cost of another preview when the population changes.
+
+### Decision 15 — Track delivery separately from approval
+
+```mermaid
+flowchart TD
+    UI[HTML form or directory JSON action] --> Auth[Resolve viewer and check authority]
+    Auth --> Request[Store pending request]
+    Request --> Decision{Authorized decision}
+    Decision -->|Deny| Denied[Record denial]
+    Decision -->|Approve| Local[Commit membership and access intent]
+    Local -->|Application connector| Jobs[Directory deliveries]
+    Local -->|Identity projection| Outbox[Provider action outbox]
+    Auth -->|Eligibility correction| Jobs
+    Jobs -->|Application job| Simulation[Simulated application access]
+    Jobs -->|Correction job| Ticket[External ticket]
+    Jobs -->|Needs attention| Admin[Admin follow-up]
+    Outbox --> Provider[Provider group membership]
+```
+
+The worker handles two kinds of durable work. Provider actions use the existing outbox and provider remediation tools. Directory deliveries cover direct application access and correction reports. Each uses its own status and retry rules. A correction has no path to a membership grant. Successful provider projection confirms a group update only. An application may still need to consume that group.
+
+A worker uses a unique claim token in the existing outbox correlation field while processing. Completion updates only a matching active claim. If an older projection finishes after a newer write, the worker keeps the latest payload and schedules reconciliation. An obsolete target records a terminal failure for that action. Direct application jobs record desired subjects and compare settled state with the connector outside the write transaction to detect drift.
+
+See the [runtime guide](runtime-topology.md) for queue recovery and the [directory guide](../docs/directory.md) for the user-visible behavior.
+
+### Decision 16 — Preserve approval and enrollment authority during reconciliation
+
+Provider bindings store their approved route, target IDs and execution mode in `portal_settings` under `projection`, keyed by group ID. Activation writes this record in the approval transaction. Before a membership write, the shared provider outbox checks the worker configuration against approvals covering the current or previously approved target. A mismatch fails that action. An administrator can renew approval from the group page. The review version includes the binding, previous approval, proposed configuration and current permission holders. Renewal stages a fresh write even for a previously successful payload.
+
+Each direct delivery describes one desired population. A change atomically marks the previous unfinished job `superseded` and queues a new snapshot. The worker checks the current job and attempt before each write and conditionally records completion. A connector call already in flight can still complete. Drift checks repair differences on later cycles. Delivery cannot guarantee immediate remote revocation during an outage.
+
+Inbound sync checks group ownership before importing people and again inside the transaction that replaces group memberships. A matching provider and external ID may refresh a group. An ownership change requires explicit resolution outside sync. Local rows left on a provider group cannot grant membership. A local ID collision cannot supply a provider-mapped group projection.
+
+Reconciliation accepts legacy saved rules up to 2,048 characters while new submissions remain bounded at 1,000. Invalid enrollment clears the affected rule-derived set, records `ENROLLMENT_INVALID` once until recovery and allows lifecycle operations to continue. Independent manager assignments still apply. Directory membership and ownership views filter inactive users.
+
+## Operational considerations
+
 Observability:
 
 - Structured logs include user, role, app, resource scope, permission, and actor context.
@@ -220,7 +274,7 @@ Security review:
 
 - Inputs are normalized and validated against configuration where applicable.
 - SQLite writes use parameterized queries and YAML is loaded with `yaml.safe_load`.
-- Web and API routes now require local Basic auth with role checks for read and mutation boundaries.
+- Except for health probes and static assets, web and API routes require an authenticated principal. The local resolver uses HTTP Basic authentication.
 - The runtime still remains local in posture, so any broader deployment would require stronger authentication, authorization, TLS, retention review, and privacy review for operator-entered context.
 
 ## Usage

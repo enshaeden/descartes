@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Iterator
+from uuid import uuid4
 
 from descartes.domain.iam import (
     DriftRecord,
@@ -186,6 +187,20 @@ class SqliteStateStore:
             (email,),
         ).fetchone()
         return self._user_from_row(row) if row else None
+
+    def search_directory(self, query: str, limit: int = 20):
+        term = query.strip().lower()
+        if not term:
+            return []
+        rows = self.connection.execute("""
+            SELECT * FROM (
+              SELECT 'user' kind, user_id id, name, email detail FROM users
+              UNION ALL SELECT 'group', group_id, name, NULL FROM groups
+            ) WHERE instr(lower(id), :q) OR instr(lower(name), :q) OR instr(lower(detail), :q)
+            ORDER BY lower(id)=:q DESC, instr(lower(name), :q)=1 DESC, lower(name), id
+            LIMIT :n
+        """, {"q": term, "n": min(max(limit, 1), 50)})
+        return [dict(row) for row in rows]
 
     def list_users(self) -> list[UserRecord]:
         """Return all users ordered by identifier."""
@@ -569,40 +584,18 @@ class SqliteStateStore:
         group_id: str | None = None,
     ) -> list[GroupMembership]:
         """Return group memberships filtered by member or group."""
-        if member_id is not None and group_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE member_id = ? AND group_id = ?
-                ORDER BY group_id, member_type, member_id
-                """,
-                (member_id, group_id),
-            ).fetchall()
-        elif member_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE member_id = ?
-                ORDER BY group_id, member_type
-                """,
-                (member_id,),
-            ).fetchall()
-        elif group_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE group_id = ?
-                ORDER BY member_type, member_id
-                """,
-                (group_id,),
-            ).fetchall()
-        else:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                ORDER BY group_id, member_type, member_id
-                """
-            ).fetchall()
+        # Legacy collisions may have left local rows on a synchronized group.
+        query = """SELECT m.* FROM group_memberships m JOIN groups g USING(group_id)
+                   WHERE (g.provider_id IS NULL OR m.provider_id=g.provider_id)"""
+        params = []
+        if member_id is not None:
+            query += " AND m.member_id=?"
+            params.append(member_id)
+        if group_id is not None:
+            query += " AND m.group_id=?"
+            params.append(group_id)
+        query += " ORDER BY m.group_id, m.member_type, m.member_id"
+        rows = self.connection.execute(query, params).fetchall()
         return [self._group_membership_from_row(row) for row in rows]
 
     def upsert_group_membership(self, membership: GroupMembership) -> None:
@@ -1177,11 +1170,13 @@ class SqliteStateStore:
             updated_at=action.updated_at,
         )
 
-    def update_provider_action(self, action: ProviderActionRecord) -> None:
+    def update_provider_action(
+        self, action: ProviderActionRecord, *, claim: str | None = None
+    ) -> bool:
         """Update an existing provider action in the outbox."""
         if action.action_id is None:
             raise ValueError("Provider action must have an action_id before update.")
-        self.connection.execute(
+        result = self.connection.execute(
             """
             UPDATE provider_action_outbox
             SET action_type = ?,
@@ -1196,6 +1191,7 @@ class SqliteStateStore:
                 last_error = ?,
                 updated_at = ?
             WHERE action_id = ?
+              AND (? IS NULL OR (status='processing' AND correlation_id=?))
             """,
             (
                 action.action_type.value,
@@ -1210,8 +1206,22 @@ class SqliteStateStore:
                 action.last_error,
                 _serialize_timestamp(action.updated_at),
                 action.action_id,
+                claim,
+                claim,
             ),
         )
+
+        if result.rowcount == 1:
+            return True
+        # A superseded external write may finish even after a newer delivery.
+        # Preserve the latest payload and schedule another convergence pass.
+        if action.action_type == ProviderActionType.RECONCILE_GROUP_MEMBERSHIP:
+            self.connection.execute(
+                """UPDATE provider_action_outbox SET status='pending',next_attempt_at=NULL
+                   WHERE action_id=? AND status IN ('succeeded','processing')""",
+                (action.action_id,),
+            )
+        return False
 
     def get_provider_action(
         self,
@@ -1283,13 +1293,14 @@ class SqliteStateStore:
         claimed: list[ProviderActionRecord] = []
         for row in rows:
             action = self._provider_action_from_row(row)
+            claim = f"{run_id}:{uuid4().hex}"
             updated = ProviderActionRecord(
                 action_id=action.action_id,
                 provider_id=action.provider_id,
                 action_type=action.action_type,
                 idempotency_key=action.idempotency_key,
                 subject_id=action.subject_id,
-                correlation_id=run_id,
+                correlation_id=claim,
                 status=ProviderActionStatus.PROCESSING,
                 attempt_count=action.attempt_count,
                 payload=action.payload,
@@ -1307,7 +1318,7 @@ class SqliteStateStore:
                     status = ?,
                     last_attempted_at = ?,
                     updated_at = ?
-                WHERE action_id = ?
+                WHERE action_id = ? AND payload_json IS ? AND correlation_id = ?
                   AND (
                     status = ?
                     OR (status = ? AND (? = 1 OR next_attempt_at IS NULL OR next_attempt_at <= ?))
@@ -1315,11 +1326,13 @@ class SqliteStateStore:
                   )
                 """,
                 (
-                    run_id,
+                    claim,
                     ProviderActionStatus.PROCESSING.value,
                     occurred_at.isoformat(),
                     occurred_at.isoformat(),
                     action.action_id,
+                    row["payload_json"],
+                    action.correlation_id,
                     ProviderActionStatus.PENDING.value,
                     ProviderActionStatus.RETRY_SCHEDULED.value,
                     1 if force_retry else 0,

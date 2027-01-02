@@ -2,12 +2,13 @@
 
 {% block title_badges %}
   <span class="status-pill status-{{ 'active' if state.is_editable else 'inactive' }}">
-    {{ "editable" if state.is_editable else "read only" }}
+    {{ "editable" if state.membership_editable else "metadata only" if state.is_editable else "read only" }}
   </span>
 {% endblock %}
 
 {% block header_actions %}
-  <a class="action-link" href="#edit-group">Edit group</a>
+  <a class="action-link" href="{{ url_for('portal.group',gid=state.group.group_id) }}">Directory group</a>
+  {% if state.is_editable %}<a class="action-link" href="#edit-group">Edit group</a>{% endif %}
   <a class="action-link" href="#members">Members</a>
   <a class="action-link" href="#projection">Projection</a>
 {% endblock %}
@@ -147,10 +148,10 @@
                       <span class="table-subline">{{ membership.member_id }}</span>
                     </div>
                   </td>
-                  <td>{{ membership.source }}</td>
+                  <td>{{ membership.sources|join(", ") if membership.sources else membership.source }}</td>
                   <td>{{ membership.provider or "Canonical" }}</td>
                   <td>
-                    {% if state.is_editable and membership.source == "manual" %}
+                    {% if state.membership_editable and membership.source == "manual" %}
                       <form method="post" action="{{ url_for('remove_group_member_route', group_id=state.group.group_id) }}">
                         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="member_id" value="{{ membership.member_id }}">
@@ -200,7 +201,7 @@
                   <td>{{ membership.source }}</td>
                   <td>{{ membership.provider or "Canonical" }}</td>
                   <td>
-                    {% if state.is_editable and membership.source == "manual" %}
+                    {% if state.membership_editable and membership.source == "manual" %}
                       <form method="post" action="{{ url_for('remove_group_member_route', group_id=state.group.group_id) }}">
                         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="member_id" value="{{ membership.member_id }}">
@@ -230,7 +231,7 @@
           <h3>Add members</h3>
           <p>Membership changes are available only for editable canonical groups.</p>
         </div>
-        {% if state.is_editable %}
+        {% if state.membership_editable %}
           <form class="form-grid compact-form" method="post" action="{{ url_for('add_group_member_route', group_id=state.group.group_id) }}">
             <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="member_type" value="user">
@@ -267,7 +268,7 @@
             </div>
           </form>
         {% else %}
-          <div class="empty-state">Membership changes are disabled for provider-managed groups.</div>
+          <div class="empty-state">Manage enrollment through the directory group page.</div>
         {% endif %}
       </article>
 

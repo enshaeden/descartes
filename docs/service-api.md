@@ -13,7 +13,7 @@ This repository has multiple operator surfaces but one control-plane model. Cont
 The service layer is explicit by design.
 
 - `build_service(...)` in `src/descartes/bootstrap.py` wires configuration, store, provisioner, IAM config, and connectors.
-- `build_service(...)` fails fast when the checked-in YAML policy or auth files are missing a supported `config_version`.
+- `build_service(...)` validates catalog and IAM configuration versions. The web app loads `operator_auth.yaml` when no custom principal resolver is supplied.
 - `build_service(...)` now also wires the default `ProviderActionRunner`, and the worker runtime uses that same seam for queued provider execution.
 - `initialize()` delegates schema setup to the store.
 - State-changing methods validate inputs, use store transactions, emit audit events, and trigger reconciliation where required.
@@ -49,11 +49,22 @@ build_service(...)
     -> mock provisioner
     -> provider connectors
     -> provider action runner
+    -> directory -> enrollment rules, bindings, delivery jobs
 ```
 
 This organization keeps domain rules, persistence, and provider concerns behind a single application boundary. It also allows the CLI, UI, and `/api/v1` to share reconciliation behavior, audit behavior, and read-model generation without route-specific branching.
 
-The web and API layers now resolve an authenticated `OperatorPrincipal` before calling service methods. Read access requires the `reader` role, mutating routes require the `operator` role, and the principal username now supplies audit attribution instead of arbitrary submitted actor strings.
+Flask resolves an authenticated `OperatorPrincipal` and uses its actor for audit attribution. Operator routes require `reader` for reads and `operator` for writes. The portal derives a `Viewer` from the principal, the configured account mapping and active user status. Management authority comes from the specific group assignment.
+
+### Directory operations
+
+The service exposes a `directory` object. These operations live in `application/directory.py` and share the service store. They are separate from the lifecycle method inventory below.
+
+- `profile(uid)` combines the canonical user, manager chain and optional provider metadata. Each optional field uses the first nonblank value in configured order, defaulting to Entra then Okta.
+- `command(viewer, action, data)` runs authorization and writes in one SQLite transaction. It returns a request ID, delivery ID, membership preview or status. Administrators call `review` with a creation request ID before approving. The version binds the request, route, targets and membership impact. The portal handles `parse` and `matches` separately. See the [action reference](directory.md#routes-and-connectors).
+- `preview(gid, rule)` returns added and removed user IDs plus a version derived from group ID, revision, expression, current members and proposed members. Publication recomputes the version, including when an administrator approves a reviewed edit.
+- `reconcile(gid)` updates membership sources, marks pending joins fulfilled when membership already exists and stages changes for the bound permission.
+- `work()` refreshes enrollment and processes due delivery jobs. Only unfiltered `run_worker_cycle()` calls it. Canonical user creation, profile and role changes, termination and reactivation call `refresh_enrollments()` inside the existing transaction. The [runtime guide](../architecture/runtime-topology.md) distinguishes directory deliveries from provider actions.
 
 ## Usage
 
@@ -61,8 +72,7 @@ Use this file when tracing behavior from an operator interface back to the imple
 
 Bootstrap:
 
-- `build_service(...)` constructs the service and calls `initialize()`.
-- `initialize()` ensures the SQLite schema exists before command or request handling.
+- `build_service(...)` checks schema compatibility before constructing the service and registering configured ticket destinations. Empty databases bootstrap automatically. Existing older databases require explicit migration.
 
 ### Lifecycle and access methods
 
@@ -86,7 +96,7 @@ Bootstrap:
 | --- | --- | --- | --- |
 | `sync_provider(...)` | Run inbound sync, outbound sync, or both for one provider. | Summary dict including `provider` plus `inbound` and or `outbound` sections. | Inbound sync links identities, merges authority-controlled fields, replaces provider-sourced relationships and memberships, and recalculates drift. Outbound sync stages provider actions, refreshes projection bindings, recalculates drift, and emits sync and provider-action audit events without executing queued actions inline. |
 | `sync_all_providers(...)` | Run `sync_provider(...)` for each configured connector. | `{"providers": [<summary>, ...]}` sorted by provider id. | Repeats the same sync behavior for every enabled provider. |
-| `run_worker_cycle(...)` | Run one worker pass against queued outbound actions. | `{"status": ..., "worker_id": ..., "run_id": ..., "providers": [...]}`. | Claims eligible provider actions, executes queued outbound work, emits worker audit events, updates worker state, and refreshes projection and drift state as follow-on work completes. |
+| `run_worker_cycle(...)` | Run one worker pass against queued outbound actions. | `{"status": ..., "worker_id": ..., "run_id": ..., "providers": [...]}`. | Runs directory work when no provider filter is selected, claims eligible provider actions, executes queued outbound work, emits worker audit events, updates worker state, and refreshes projection and drift state as follow-on work completes. |
 | `run_scheduler_cycle(...)` | Run one scheduled maintenance pass. | `{"status": ..., "scheduler_id": ..., "run_id": ..., "jobs": [...]}`. | Executes break-glass expiry and or recurring provider reconciliation through existing service methods, emits scheduler audit events, and leaves reconciliation visibility in the existing sync state model. |
 | `list_sync_status()` | Return the consolidated sync and drift read model. | `connector_health`, `sync_states`, `worker_states`, `provider_action_backlog`, `provider_actions`, `drift_records`, and `open_drift_count`. | Read-only. |
 | `list_connector_health()` | Return live connector health summaries for enabled providers. | List of connector health dicts. | Read-only aside from connector health probes. |

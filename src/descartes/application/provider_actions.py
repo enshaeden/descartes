@@ -31,7 +31,7 @@ class ProviderActionStore(Protocol):
     ) -> list[ProviderActionRecord]:
         """Claim provider actions for worker execution."""
 
-    def update_provider_action(self, action: ProviderActionRecord) -> None:
+    def update_provider_action(self, action: ProviderActionRecord, *, claim: str | None = None) -> bool:
         """Persist an updated provider action record."""
 
     def append_audit_event(
@@ -142,62 +142,38 @@ class InlineProviderActionRunner:
                 correlation_id=run_id,
             )
             attempts = action.attempt_count + 1
-            if result.success:
-                summary = replace(summary, succeeded=summary.succeeded + 1)
-                self.store.update_provider_action(
-                    ProviderActionRecord(
-                        action_id=action.action_id,
-                        provider_id=action.provider_id,
-                        action_type=action.action_type,
-                        idempotency_key=action.idempotency_key,
-                        subject_id=action.subject_id,
-                        correlation_id=run_id,
-                        status=ProviderActionStatus.SUCCEEDED,
-                        attempt_count=attempts,
-                        payload=action.payload,
-                        external_id=result.external_id or action.external_id,
-                        next_attempt_at=None,
-                        last_attempted_at=occurred_at,
-                        last_error=None,
-                        created_at=action.created_at,
-                        updated_at=occurred_at,
-                    )
-                )
-            else:
-                retry_status = (
-                    ProviderActionStatus.FAILED
-                    if (not result.retryable or attempts >= self.max_attempts)
-                    else ProviderActionStatus.RETRY_SCHEDULED
-                )
-                if retry_status == ProviderActionStatus.RETRY_SCHEDULED:
-                    summary = replace(summary, retried=summary.retried + 1)
-                else:
-                    summary = replace(summary, failed=summary.failed + 1)
-                self.store.update_provider_action(
-                    ProviderActionRecord(
-                        action_id=action.action_id,
-                        provider_id=action.provider_id,
-                        action_type=action.action_type,
-                        idempotency_key=action.idempotency_key,
-                        subject_id=action.subject_id,
-                        correlation_id=run_id,
-                        status=retry_status,
-                        attempt_count=attempts,
-                        payload=action.payload,
-                        external_id=action.external_id,
-                        next_attempt_at=(
-                            occurred_at + timedelta(seconds=self.retry_delay_seconds(attempts))
-                            if retry_status == ProviderActionStatus.RETRY_SCHEDULED
-                            else None
-                        ),
-                        last_attempted_at=occurred_at,
-                        last_error=result.error or "provider action failed",
-                        created_at=action.created_at,
-                        updated_at=occurred_at,
-                    )
+            status = ProviderActionStatus.SUCCEEDED
+            retry_at = None
+            error = None
+            if not result.success:
+                error = result.error or "provider action failed"
+                status = ProviderActionStatus.FAILED
+                if result.retryable and attempts < self.max_attempts:
+                    status = ProviderActionStatus.RETRY_SCHEDULED
+                    retry_at = occurred_at + timedelta(seconds=self.retry_delay_seconds(attempts))
+            recorded = self.store.update_provider_action(
+                replace(
+                    action,
+                    correlation_id=run_id,
+                    status=status,
+                    attempt_count=attempts,
+                    external_id=result.external_id or action.external_id,
+                    next_attempt_at=retry_at,
+                    last_attempted_at=occurred_at,
+                    last_error=error,
+                    updated_at=occurred_at,
+                ),
+                claim=action.correlation_id,
+            )
+            if recorded:
+                summary = replace(
+                    summary,
+                    succeeded=summary.succeeded + int(result.success),
+                    retried=summary.retried + int(status == ProviderActionStatus.RETRY_SCHEDULED),
+                    failed=summary.failed + int(status == ProviderActionStatus.FAILED),
                 )
             self.store.append_audit_event(
-                event_type="PROVIDER_ACTION_RESULT",
+                event_type="PROVIDER_ACTION_RESULT" if recorded else "PROVIDER_ACTION_SUPERSEDED",
                 actor=actor,
                 subject_id=action.subject_id,
                 payload={

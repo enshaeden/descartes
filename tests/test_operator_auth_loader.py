@@ -58,7 +58,7 @@ users:
 """.strip(),
     )
 
-    with pytest.raises(ConfigurationError, match="may only include 'reader' and 'operator'"):
+    with pytest.raises(ConfigurationError, match="may only include 'reader', 'operator' and 'employee'"):
         load_local_operator_auth_config(tmp_path)
 
 

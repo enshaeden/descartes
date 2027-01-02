@@ -4,7 +4,29 @@ Descartes is an identity lifecycle and reconciliation control-plane case study. 
 
 The repository is intentionally local and inspectable. SQLite holds canonical state, YAML holds policy, fake Okta and Entra adapters exercise reconciliation paths without live credentials, and the CLI, server-rendered web UI, and `/api/v1` all execute through the same application service.
 
+The [directory guide](docs/directory.md) covers the new Home page, employee identity mapping, group requests and simulated connectors. The operator overview is at `/dashboard`. Existing databases need the explicit version 4 migration before this version can start.
+
 Phase 6 of the next-stage roadmap formalizes schema migrations and the local multi-process runtime shape. Sync still stages durable provider actions, the worker still executes queued outbound work, the scheduler still automates expiry and recurring reconciliation, one optional Okta group-membership projection path can run against a live API, the web UI plus `/api/v1` require authenticated local operator accounts, operators can retry or quarantine failed provider actions and acknowledge open drift, and runtime startup now checks schema compatibility instead of silently upgrading an existing database.
+
+## Try the three-role WebGUI
+
+From the repository root, run `uv run scripts/demo.py`. The terminal prints a
+temporary password for all three accounts. Open each role in its own browser tab.
+
+| Role | Login | Try this |
+| --- | --- | --- |
+| [Employee](http://127.0.0.1:8101/) | `jane` | Search for `app-slack-workspace-admin` and request access. |
+| [Group manager](http://127.0.0.1:8102/directory/requests) | `jill` | Review Jane's request and the sample GitLab request. |
+| [Administrator](http://127.0.0.1:8103/admin) | `admin` | Review the proposed GitHub group for `acme/tools`. |
+
+Type `reset` in the running terminal and press Enter to discard changes and
+restore the sample data. Refresh all tabs before submitting another form.
+The URLs and password stay the same until you stop the demo with Ctrl+C.
+Each launch starts fresh with a new password.
+
+The servers listen on loopback and share a temporary SQLite database separate
+from `state/`. Providers are simulated and external ticket delivery is disabled.
+If the ports are busy, run `uv run scripts/demo.py --port 8211` to use 8211–8213.
 
 ## What Problem It Models
 
@@ -192,8 +214,8 @@ Reviewer takeaway: remediation stays explicit and auditable. The sync console no
 
 The web UI and `/api/v1` now use a minimal local-only Basic auth model.
 
-- `GET` requests require the `reader` role.
-- Mutating requests require the `operator` role.
+- Operator `GET` requests require the `reader` role. Mapped employees can use the separate directory routes.
+- Operator mutations require the `operator` role. Directory changes use employee, manager and administrator checks.
 - Audit attribution for web and API mutations is bound to the authenticated username, not an arbitrary submitted actor string.
 
 Bootstrap configuration lives in `config/operator_auth.yaml`. To customize local accounts, replace the checked-in demo users with your own password hashes and roles.

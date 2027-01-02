@@ -46,8 +46,8 @@ def _basic_auth_header(username: str, password: str) -> str:
     return f"Basic {token}"
 
 
-def test_overview_renders_sidebar_navigation(client):
-    response = client.get("/")
+def test_overview_renders_admin_navigation(client):
+    response = client.get("/dashboard")
 
     assert response.status_code == 200
     assert b"Identity Control Plane" in response.data
@@ -63,11 +63,11 @@ def test_overview_renders_sidebar_navigation(client):
     assert b"Recent audit summary" in response.data
 
 
-def test_dashboard_redirects_to_overview(client):
-    response = client.get("/dashboard", follow_redirects=False)
-
-    assert response.status_code == 302
-    assert response.headers["Location"].endswith("/")
+def test_home_opens_directory(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert b"I think, therefore IAM" in response.data
+    assert b"Search users and groups" in response.data
 
 
 def test_web_requires_authentication_for_reads(anonymous_client):
