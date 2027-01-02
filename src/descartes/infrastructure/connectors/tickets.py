@@ -13,6 +13,8 @@ class TicketWebhook:
             raise ValueError(
                 "Ticket destinations require HTTPS without embedded credentials."
             )
+        if not isinstance(deduplicates, bool):
+            raise ValueError("Ticket destination deduplicates must be a boolean.")
         self.deduplicates = deduplicates
         # Never persist the URL itself, which may contain sensitive query parameters.
         self.destination_id = hashlib.sha256(url.encode()).hexdigest()

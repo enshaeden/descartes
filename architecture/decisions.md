@@ -226,6 +226,8 @@ The portal routes share `Directory.command`. It starts a SQLite `BEGIN IMMEDIATE
 
 A creation proposal contains the scoped grant, enrollment settings, managers and initial members. The administrator reviews a version derived from the request ID, proposal, resolved route, projection targets, matching users and effective initial members. Approval checks that version and the catalog inside the write transaction. A stale review leaves the proposal pending until an administrator reviews it again. It creates the group, records a unique binding, assigns managers, reconciles membership and stages delivery in the same transaction. A missing route leaves the request pending. A later route change applies to future activations. Existing bindings retain their route.
 
+Admin and Requests isolate preview failures for both creation and rule proposals. Rule proposals use the same requester and preview version checks as the approval transaction. A preview error disables approval for that proposal and leaves denial available. Listing a proposal does not change its status. The decision handler independently validates the rule before applying it.
+
 Rule publication compares a fresh membership preview with the submitted version. A change to the expression, enrollment revision, current membership or proposed membership invalidates the preview. Review also requires the original requester to still manage the group. This protects the reviewer from applying an outdated membership change at the cost of another preview when the population changes.
 
 ### Decision 15 — Track delivery separately from approval

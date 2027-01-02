@@ -33,6 +33,10 @@ def authorize(test):
         raise PermissionError("You do not have permission for this action.")
 
 
+def supports_ticket_retry(hook):
+    return getattr(hook, "deduplicates", False) is True
+
+
 def permission(spec):
     return PermissionGrant(
         app_id=spec["app"],
@@ -506,11 +510,20 @@ class Directory:
         self.set_members(gid, "manual", set(spec["members"]))
         self.reconcile(gid)
 
-    def publish(self, gid, spec):
+    def review_rule(self, gid, spec, *, requester=None):
+        if requester is not None:
+            require(
+                self.manages(requester, gid), "Requester no longer manages this group."
+            )
         preview = self.preview(gid, spec["rule"])
         require(
-            preview["version"] == spec["version"], "Membership changed. Preview again."
+            preview["version"] == spec.get("version"),
+            "The rule preview is out of date.",
         )
+        return preview
+
+    def publish(self, gid, spec, *, requester=None):
+        self.review_rule(gid, spec, requester=requester)
         self.db.execute(
             "UPDATE enrollment SET rule=?,revision=revision+1 WHERE group_id=?",
             (spec["rule"], gid),
@@ -544,10 +557,7 @@ class Directory:
                 )
                 self.activate(gid, spec, review)
             elif kind == "rule":
-                require(
-                    self.manages(uid, gid), "Requester no longer manages this group."
-                )
-                self.publish(gid, spec)
+                self.publish(gid, spec, requester=uid)
             else:
                 require(
                     self.active(uid) and self.settings(gid)["mode"] == "manual",
@@ -620,7 +630,7 @@ class Directory:
                     and (
                         not job["attempts"]
                         or (
-                            getattr(hook, "deduplicates", False)
+                            supports_ticket_retry(hook)
                             and json.loads(job["data"]).get("_destination_id")
                             == getattr(hook, "destination_id", target)
                         )
@@ -870,7 +880,7 @@ class Directory:
             if job["attempts"]:
                 require(
                     report.pop("_destination_id", None) == identity
-                    and getattr(hook, "deduplicates", False),
+                    and supports_ticket_retry(hook),
                     "Verify the original ticket destination.",
                 )
             else:
@@ -967,8 +977,8 @@ class Directory:
                     else "delivered"
                 )
             except (OSError, ValueError, Invalid, KeyError, RuntimeError):
-                safe = job["kind"] != "correction" or getattr(
-                    self.webhooks.get(job["target"]), "deduplicates", False
+                safe = job["kind"] != "correction" or supports_ticket_retry(
+                    self.webhooks.get(job["target"])
                 )
                 status = "queued" if safe and job["attempts"] == 0 else "attention"
                 result = "Delivery unconfirmed"

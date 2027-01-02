@@ -166,13 +166,14 @@
 {% if r.status=='approved' and r.kind=='create' %}<a href="{{ url_for('portal.group',gid=r.subject) }}">View group and provisioning</a>{% endif %}
 {% if r.kind=='create' %}<p>{{ r.data.app }} / {{ r.data.resource_id }} / {{ r.data.permission }} · {{ r.data.mode }}</p>
 <p>Managers · {{ r.data.managers|join(', ') }}<br>Initial members · {{ r.data.members|join(', ') or 'None' }}</p>
-{% if r.status=='pending' %}<p>{{ r.route or 'Activation blocked. Configure a matching connector.' }}{% if r.targets %} · {{ 'Live' if r.live_projection else 'Simulated' }} projection{% endif %}</p>{% endif %}{% endif %}
+{% if r.status=='pending' and not r.preview_error %}<p>{{ r.route or 'Activation blocked. Configure a matching connector.' }}{% if r.targets %} · {{ 'Live' if r.live_projection else 'Simulated' }} projection{% endif %}</p>{% endif %}{% endif %}
 {% if r.data.rule %}<p><code>{{ r.data.rule }}</code></p>{% endif %}
 {% if r.initial_members is defined %}<p>Effective initial members · {{ r.initial_members|join(', ') or 'None' }}</p>{% endif %}
 {% if r.targets %}<p>Provider targets · {{ r.targets|join(', ') }}</p>{% endif %}
+{% if r.preview_error %}<p role="alert">Approval blocked. {{ r.preview_error }} An administrator can deny this proposal so the requester can resubmit.</p>{% endif %}
 {% if r.impact %}<p>Added · {{ r.impact.added|join(', ') or 'None' }}<br>Removed · {{ r.impact.removed|join(', ') or 'None' }}</p>{% endif %}
 {% if r.data.destination %}<p>Corrections · {{ r.data.destination }}</p>{% endif %}
-{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.kind=='create' and not r.route,r.version) }}{% endif %}</article>
+{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.preview_error or (r.kind=='create' and not r.route),r.version) }}{% endif %}</article>
 {% else %}No requests.{% endfor %}</section>
 <section class="panel"><h3>{{ 'Deliveries' if viewer.admin else 'Eligibility corrections' }}</h3>
 {% if view=='admin' %}
