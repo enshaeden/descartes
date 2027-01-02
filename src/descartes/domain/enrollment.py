@@ -10,10 +10,12 @@ FIELDS = (*PROFILE_FIELDS, "department", "manager", "role", "email", "name", "us
 TOKEN = re.compile(r'\s*(\(|\)|!=|=|[a-zA-Z_]+|"(?:[^"\\]|\\.)*")')
 
 
-def parse_rule(text: str) -> tuple:
+def parse_rule(text: str, *, stored: bool = False) -> tuple:
     """Parse OR, AND and parenthesized comparisons without executing expressions."""
-    if len(text) > 1000:
-        raise DomainValidationError("Limit rules to 1000 characters.")
+    # Earlier v4 releases accepted longer expressions. Only replay may use that limit.
+    limit = 2048 if stored else 1000
+    if len(text) > limit:
+        raise DomainValidationError(f"Limit rules to {limit} characters.")
     text = text.strip()
     pos = 0
 

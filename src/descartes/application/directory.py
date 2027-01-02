@@ -102,7 +102,12 @@ class Directory:
 
     def settings(self, gid):
         group = self.service._require_group(gid)
-        return self.one("SELECT * FROM enrollment WHERE group_id=?", gid) or {
+        settings = self.one("SELECT * FROM enrollment WHERE group_id=?", gid)
+        if settings:
+            if group.provider_id:
+                settings.update(mode=group.provider_id.value, rule=gid)
+            return settings
+        return {
             "mode": group.provider_id.value if group.provider_id else "manual",
             "policy": "direct",
             "minimum": "direct",
@@ -126,7 +131,8 @@ class Directory:
             """SELECT u.user_id,u.name,u.email,
             min(CASE WHEN m.source IN ('manual','manager','rule') THEN m.created_at END) joined
             FROM group_memberships m JOIN users u ON m.member_id=u.user_id
-            WHERE m.group_id=? AND m.member_type='user' AND u.status='active'
+            JOIN groups g ON g.group_id=m.group_id
+            WHERE (g.provider_id IS NULL OR m.provider_id=g.provider_id) AND m.group_id=? AND m.member_type='user' AND u.status='active'
             GROUP BY u.user_id ORDER BY u.name""",
             gid,
         )
@@ -167,9 +173,9 @@ class Directory:
                 removed=sorted(old - desired),
             )
 
-    def match(self, mode, rule):
+    def match(self, mode, rule, *, stored=False):
         if mode == "descartes":
-            tree = parse_rule(rule)
+            tree = parse_rule(rule, stored=stored)
             return {
                 u.user_id
                 for u in self.store.list_users()
@@ -206,10 +212,27 @@ class Directory:
         managers = {m["user_id"] for m in self.managers(gid)}
         self.set_members(gid, "manager", managers if mode in MODES[:2] else set())
         if mode != "manual" and not self.store.get_group(gid).provider_id:
+            try:
+                eligible = self.match(mode, settings["rule"], stored=True)
+            except Invalid as exc:
+                # A broken rule cannot grant access or veto another user's offboarding.
+                eligible = set()
+                if not self.one(
+                    "SELECT 1 FROM portal_settings WHERE kind='invalid_rule' AND name=?",
+                    gid,
+                ):
+                    self.db.execute(
+                        "INSERT INTO portal_settings VALUES ('invalid_rule',?,?)",
+                        (gid, str(exc)),
+                    )
+                    self.audit("directory", "ENROLLMENT_INVALID", gid, error=str(exc))
+            else:
+                self.db.execute(
+                    "DELETE FROM portal_settings WHERE kind='invalid_rule' AND name=?",
+                    (gid,),
+                )
             self.set_members(
-                gid,
-                "rule" if mode == "descartes" else "external",
-                self.match(mode, settings["rule"]),
+                gid, "rule" if mode == "descartes" else "external", eligible
             )
         self.db.execute(
             """UPDATE access_requests SET status='fulfilled', decided_at=?
@@ -354,14 +377,7 @@ class Directory:
                 return route
         return None
 
-    def creation_review(self, request_id, spec):
-        route = self.route(spec)
-        matches = sorted(
-            spec["members"]
-            if spec["mode"] == "manual"
-            else self.match(spec["mode"], spec["rule"])
-        )
-        managers = spec["managers"] if spec["mode"] in MODES[:2] else []
+    def projection_config(self, route, spec):
         targets = sorted(
             rule.target_id
             for rule in self.service.iam_config.projection_rules
@@ -373,12 +389,61 @@ class Directory:
             and getattr(connector, "group_membership_client", None) is not None
             for provider, connector in self.service.connectors.items()
         )
+        return {"route": route, "targets": targets, "live_projection": live_projection}
+
+    def approved_projection(self, gid):
+        row = self.one(
+            "SELECT value FROM portal_settings WHERE kind='projection' AND name=?", gid
+        )
+        return json.loads(row["value"]) if row else {}
+
+    def save_projection(self, gid, config):
+        self.db.execute(
+            "INSERT OR REPLACE INTO portal_settings VALUES ('projection',?,?)",
+            (gid, json.dumps(config, sort_keys=True)),
+        )
+
+    def projection_allowed(self, route, target):
+        # Check the shared outbox too, including jobs staged by a full provider sync.
+        for binding in self.rows("SELECT * FROM group_bindings WHERE route=?", route):
+            approved = self.approved_projection(binding["group_id"])
+            current = self.projection_config(route, binding)
+            if target in current["targets"] or target in approved.get("targets", []):
+                if current != approved:
+                    return False
+        return True
+
+    def projection_review(self, gid):
+        binding = self.one("SELECT * FROM group_bindings WHERE group_id=?", gid)
+        if not binding or binding["route"] in self.connectors:
+            return None
+        config = self.projection_config(binding["route"], binding)
+        approved = self.approved_projection(gid)
+        if not config["targets"] or config == approved:
+            return None
+        subjects = sorted(
+            u.user_id
+            for u in self.store.list_users()
+            if u.status.value == "active"
+            and permission(binding) in self.service._effective_permission_set(u.user_id)
+        )
+        version = hashlib.sha256(
+            json.dumps([binding, approved, config, subjects], sort_keys=True).encode()
+        ).hexdigest()
+        return dict(config=config, subjects=subjects, version=version)
+
+    def creation_review(self, request_id, spec):
+        route = self.route(spec)
+        matches = sorted(
+            spec["members"]
+            if spec["mode"] == "manual"
+            else self.match(spec["mode"], spec["rule"])
+        )
+        managers = spec["managers"] if spec["mode"] in MODES[:2] else []
         review = {
             "id": int(request_id),
-            "live_projection": live_projection,
             "proposal": spec,
-            "route": route,
-            "targets": targets,
+            **self.projection_config(route, spec),
             "matches": matches,
             "initial_members": sorted(set(matches).union(managers)),
         }
@@ -387,9 +452,9 @@ class Directory:
         ).hexdigest()
         return review
 
-    def activate(self, gid, spec):
+    def activate(self, gid, spec, review):
         require(self.validate_spec(spec) == gid, "Changed proposal.")
-        route = self.route(spec)
+        route = review["route"]
         require(route, "Activation blocked. Configure a matching provisioning target.")
         if spec["mode"] in MODES[2:]:
             external = self.store.get_group(spec["rule"])
@@ -423,6 +488,11 @@ class Directory:
                 route,
             ),
         )
+        if route not in self.connectors:
+            self.save_projection(
+                gid,
+                {key: review[key] for key in ("route", "targets", "live_projection")},
+            )
         self.audit(
             "directory",
             "APPLICATION_GROUP_ACTIVATED",
@@ -472,7 +542,7 @@ class Directory:
                     data.get("version") == review["version"],
                     "Creation review expired or missing. Review the proposal again.",
                 )
-                self.activate(gid, spec)
+                self.activate(gid, spec, review)
             elif kind == "rule":
                 require(
                     self.manages(uid, gid), "Requester no longer manages this group."
@@ -508,6 +578,18 @@ class Directory:
             raise
 
     def _command(self, viewer, action, data):
+        if action == "approve_projection":
+            authorize(viewer.admin)
+            gid = data["group_id"]
+            review = self.projection_review(gid)
+            require(
+                review and review["version"] == data.get("version"),
+                "Review the current projection again.",
+            )
+            self.save_projection(gid, review["config"])
+            self.audit(viewer.actor, "PROJECTION_APPROVED", gid, **review)
+            self.queue_access(gid, reapproved=True)
+            return
         if action == "review":
             authorize(viewer.admin)
             req = self.one(
@@ -547,6 +629,14 @@ class Directory:
                 )
             else:
                 target = job["target"]
+                require(
+                    not self.one(
+                        "SELECT 1 FROM deliveries WHERE kind='application' AND target=? AND id>?",
+                        target,
+                        job["id"],
+                    ),
+                    "A newer delivery superseded this job.",
+                )
             self.db.execute(
                 "UPDATE deliveries SET status='queued',target=?,next_run=0 WHERE id=?",
                 (target, job["id"]),
@@ -680,6 +770,10 @@ class Directory:
                 rule.permission_grant == permission(binding)
                 and rule.provider_id.value == route
             ):
+                if self.projection_config(route, binding) != self.approved_projection(
+                    gid
+                ):
+                    return "Blocked · administrator review required"
                 connector = self.service.connectors.get(rule.provider_id)
                 mode = (
                     "Live"
@@ -694,7 +788,7 @@ class Directory:
                 return f"{mode} {route.title()} group · {rule.target_id} · {state}"
         return "Mapping unavailable"
 
-    def queue_access(self, gid):
+    def queue_access(self, gid, *, reapproved=False):
         from descartes.domain.iam import ProviderActionType
 
         binding = self.one("SELECT * FROM group_bindings WHERE group_id=?", gid)
@@ -711,15 +805,18 @@ class Directory:
                 and grant in self.service._effective_permission_set(u.user_id)
             )
             previous = self.one(
-                """SELECT status,data FROM deliveries WHERE kind='application'
+                """SELECT id,data FROM deliveries WHERE kind='application'
                    AND target=? ORDER BY id DESC LIMIT 1""",
                 gid,
             )
-            if previous and (
-                previous["status"] != "delivered"
-                or json.loads(previous["data"]).get("subjects") == subjects
-            ):
-                return
+            if previous:
+                if json.loads(previous["data"]).get("subjects") == subjects:
+                    return
+                self.db.execute(
+                    """UPDATE deliveries SET status='superseded' WHERE id=?
+                       AND status IN ('queued','running','attention')""",
+                    (previous["id"],),
+                )
             self.enqueue("application", gid, {"subjects": subjects})
             return
         for rule in self.service.iam_config.projection_rules:
@@ -736,7 +833,7 @@ class Directory:
                 previous = self.store.get_provider_action(
                     provider_id=rule.provider_id, idempotency_key=key
                 )
-                if previous and dict(previous.payload) == payload:
+                if not reapproved and previous and dict(previous.payload) == payload:
                     continue
                 self.service._enqueue_provider_action(
                     provider_id=rule.provider_id,
@@ -747,6 +844,7 @@ class Directory:
                     occurred_at=self.service._utcnow(),
                     payload=payload,
                     actor="directory",
+                    force=reapproved,
                 )
 
     def refresh(self):
@@ -786,13 +884,28 @@ class Directory:
         )
         connector = self.connectors[binding["route"]]
         grant = permission(binding)
-        for user in self.store.list_users():
+        desired = set(json.loads(job["data"])["subjects"])
+        failed = False
+        # Attempt removals first. One unavailable subject must not strand the rest.
+        for user in sorted(self.store.list_users(), key=lambda u: u.user_id in desired):
             uid = user.user_id
-            desired = self.active(
-                uid
-            ) and grant in self.service._effective_permission_set(uid)
-            if connector.read_access(uid, grant) != desired:
-                connector.set_access(uid, grant, desired, f"{job['id']}:{uid}")
+            enabled = uid in desired
+            try:
+                if connector.read_access(uid, grant) == enabled:
+                    continue
+                if not self.one(
+                    """SELECT 1 FROM deliveries WHERE id=? AND status='running' AND attempts=?
+                       AND id=(SELECT max(id) FROM deliveries WHERE kind='application' AND target=?)""",
+                    job["id"],
+                    job["attempts"] + 1,
+                    job["target"],
+                ):
+                    return "Superseded"
+                connector.set_access(uid, grant, enabled, f"{job['id']}:{uid}")
+            except (OSError, ValueError, Invalid, KeyError, RuntimeError):
+                failed = True
+        if failed:
+            raise Invalid("Application delivery incomplete.")
         return "Simulated" if binding["route"] == "simulated" else "Confirmed"
 
     def check_drift(self):
@@ -847,7 +960,12 @@ class Directory:
             ).rowcount:
                 continue
             try:
-                result, status = self.deliver(job), "delivered"
+                result = self.deliver(job)
+                status = (
+                    "superseded"
+                    if job["kind"] == "application" and result == "Superseded"
+                    else "delivered"
+                )
             except (OSError, ValueError, Invalid, KeyError, RuntimeError):
                 safe = job["kind"] != "correction" or getattr(
                     self.webhooks.get(job["target"]), "deduplicates", False
@@ -855,10 +973,12 @@ class Directory:
                 status = "queued" if safe and job["attempts"] == 0 else "attention"
                 result = "Delivery unconfirmed"
             with self.store.transaction():
-                self.db.execute(
-                    "UPDATE deliveries SET status=?,result=?,next_run=? WHERE id=?",
-                    (status, result, now + 60, job["id"]),
-                )
+                if not self.db.execute(
+                    """UPDATE deliveries SET status=?,result=?,next_run=?
+                       WHERE id=? AND status='running' AND attempts=?""",
+                    (status, result, now + 60, job["id"], job["attempts"] + 1),
+                ).rowcount:
+                    continue
                 self.audit(
                     "worker", "DIRECTORY_DELIVERY", str(job["id"]), status=status
                 )

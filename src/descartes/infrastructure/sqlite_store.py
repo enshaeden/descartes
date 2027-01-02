@@ -584,40 +584,18 @@ class SqliteStateStore:
         group_id: str | None = None,
     ) -> list[GroupMembership]:
         """Return group memberships filtered by member or group."""
-        if member_id is not None and group_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE member_id = ? AND group_id = ?
-                ORDER BY group_id, member_type, member_id
-                """,
-                (member_id, group_id),
-            ).fetchall()
-        elif member_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE member_id = ?
-                ORDER BY group_id, member_type
-                """,
-                (member_id,),
-            ).fetchall()
-        elif group_id is not None:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                WHERE group_id = ?
-                ORDER BY member_type, member_id
-                """,
-                (group_id,),
-            ).fetchall()
-        else:
-            rows = self.connection.execute(
-                """
-                SELECT * FROM group_memberships
-                ORDER BY group_id, member_type, member_id
-                """
-            ).fetchall()
+        # Legacy collisions may have left local rows on a synchronized group.
+        query = """SELECT m.* FROM group_memberships m JOIN groups g USING(group_id)
+                   WHERE (g.provider_id IS NULL OR m.provider_id=g.provider_id)"""
+        params = []
+        if member_id is not None:
+            query += " AND m.member_id=?"
+            params.append(member_id)
+        if group_id is not None:
+            query += " AND m.group_id=?"
+            params.append(group_id)
+        query += " ORDER BY m.group_id, m.member_type, m.member_id"
+        rows = self.connection.execute(query, params).fetchall()
         return [self._group_membership_from_row(row) for row in rows]
 
     def upsert_group_membership(self, membership: GroupMembership) -> None:

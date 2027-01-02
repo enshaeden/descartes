@@ -30,6 +30,10 @@ Run `uv run descartes-worker --db-path "$db" --once` for one cycle. **Leave at l
 
 A failed application job or a correction to a deduplicating destination can retry once automatically after 60 seconds. Other failures require attention. An administrator can retry a correction after setting a destination if there were no attempts. After an attempt the original destination must support deduplication. The worker records an endpoint fingerprint before sending and blocks retries if the URL changes. Older attempted reports without a fingerprint require manual verification. Admin shows the full backlog in pages of 100. Filter by status with `/admin?status=attention&page=2`. The attention count covers all pages.
 
+After upgrading an earlier version 4 installation, run the worker with the web and worker configurations aligned. Review `ENROLLMENT_INVALID` events and repair affected groups. Provider bindings without a saved projection approval require administrator review on the group page. Check the original remote target separately when retiring or changing a mapping. A new approval cannot remove residual access from an unmapped target. If only a worker was misconfigured, restore the approved configuration and retry the failed provider action. No schema migration is needed for these checks.
+
+Direct application deliveries marked `superseded` are historical. Inspect the newest job for the group and verify remote access after an outage. Separate failures for individual users do not prevent attempts for the remaining users.
+
 For provider actions, the worker records superseded completions as `PROVIDER_ACTION_SUPERSEDED`. A removed projection mapping fails only its own job. Inspect the mapping before retrying. Use the same build for all workers during rollout so that every writer checks claim ownership. The [webhook contract](../docs/directory.md#ticket-delivery) applies to both app and worker configuration.
 
 ## Disposable demo

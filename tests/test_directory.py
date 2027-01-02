@@ -664,3 +664,202 @@ def test_admin_form_includes_creation_version_and_csrf(directory, portal_client)
     )
     assert response.status_code == 302
     assert d.manages("jill", GID)
+
+
+def test_revocation_supersedes_failed_grant(directory, monkeypatch):
+    import json
+
+    d = directory
+    activate(d, members=["jane"])
+    d.work()
+    connector = d.connectors["simulated"]
+    original = connector.set_access
+
+    def fail_grant(uid, grant, enabled, key):
+        if uid == "jac" and enabled:
+            raise TimeoutError
+        original(uid, grant, enabled, key)
+
+    monkeypatch.setattr(connector, "set_access", fail_grant)
+    req = d.command(Viewer("jac", "jac"), "join", dict(group_id=GID))
+    d.command(JILL, "decide", dict(id=req["request_id"], decision="approved"))
+    d.work()
+    d.db.execute("UPDATE deliveries SET next_run=0")
+    d.work()
+    failed = d.one("SELECT id FROM deliveries WHERE status='attention'")
+    assert failed
+    d.command(JILL, "remove", dict(group_id=GID, member_id="jane"))
+    d.work()
+    assert not d.one("SELECT 1 FROM simulated_access WHERE subject='jane'")
+    with pytest.raises(DomainValidationError):
+        d.command(ADMIN, "retry", failed)
+    monkeypatch.setattr(connector, "set_access", original)
+    d.db.execute("UPDATE deliveries SET next_run=0")
+    d.work()
+    latest = d.one("SELECT * FROM deliveries ORDER BY id DESC LIMIT 1")
+    assert latest["status"] == "delivered"
+    assert json.loads(latest["data"])["subjects"] == ["jac", "jill", "sun"]
+
+
+def test_projection_dispatch_requires_approved_configuration(directory, monkeypatch):
+    from unittest.mock import Mock
+    from descartes.domain.iam import ProviderId
+
+    d = directory
+    gid, target = activate_projection(d)
+    connector = d.service.connectors[ProviderId.OKTA]
+    client = Mock()
+    client.list_group_members.return_value = set()
+    monkeypatch.setattr(connector, "group_membership_client", client)
+    with monkeypatch.context() as patch:
+        reconcile = Mock(side_effect=AssertionError("Unapproved provider write"))
+        patch.setattr(connector, "reconcile_group_memberships", reconcile)
+        d.service.run_worker_cycle()
+        reconcile.assert_not_called()
+    assert "review" in d.provisioning_status(gid).lower()
+    review = d.projection_review(gid)
+    data = dict(group_id=gid, version=review["version"])
+    with pytest.raises(PermissionError):
+        d.command(JILL, "approve_projection", data)
+    monkeypatch.setattr(connector, "group_membership_client", None)
+    with pytest.raises(DomainValidationError):
+        d.command(ADMIN, "approve_projection", data)
+    monkeypatch.setattr(connector, "group_membership_client", Mock())
+    d.command(ADMIN, "approve_projection", data)
+    assert d.provisioning_status(gid).startswith("Live")
+    assert (
+        d.one("SELECT status FROM provider_action_outbox WHERE subject_id=?", target)[
+            "status"
+        ]
+        == "pending"
+    )
+
+
+def test_inbound_group_collision_preserves_local_ownership(directory):
+    d = directory
+    gid = "approval_managers"
+    d.service.create_group(
+        group_id=gid, name="Local", description=None, org_unit_id=None
+    )
+    d.command(ADMIN, "configure", dict(group_id=gid, managers=["jill", "sun"]))
+    with pytest.raises(DomainValidationError, match="ownership"):
+        d.service.sync_provider(provider_id="okta", direction="inbound")
+    assert d.store.get_group(gid).provider_id is None
+    assert gid not in d.service._expanded_group_ids("jill")
+    assert d.settings(gid)["mode"] == "manual"
+    assert {m["user_id"] for m in d.members(gid)} == {"jill", "sun"}
+
+
+@pytest.mark.parametrize(
+    "rule",
+    ['department = "IT" OR title = "' + "x" * 1100 + '"', "title ="],
+    ids=["legacy", "malformed"],
+)
+def test_stored_rule_cannot_block_termination(directory, rule):
+    d = directory
+    activate(d, mode="descartes", rule='department = "IT"')
+    d.db.execute("UPDATE enrollment SET rule=? WHERE group_id=?", (rule, GID))
+    with pytest.raises(DomainValidationError):
+        d.preview(GID, rule)
+    d.service.run_worker_cycle()
+    assert ("jane" in d.source_members(GID, "rule")) == (len(rule) > 1000)
+    d.service.terminate_user(user_id="jane", reason="leaver")
+    d.work()
+    assert not d.active("jane")
+    assert not d.one("SELECT 1 FROM simulated_access WHERE subject='jane'")
+
+
+def test_terminated_profile_hides_active_membership_and_ownership(
+    directory, portal_client
+):
+    d = directory
+    activate(d, members=["jane"])
+    for uid, tab in (("jane", "member"), ("sun", "owned")):
+        url = f"/directory/users/{uid}?tab={tab}"
+        assert GID in portal_client.get(url, headers=ADMIN_HEADERS).text
+        d.service.terminate_user(user_id=uid, reason="leaver")
+        response = portal_client.get(url, headers=ADMIN_HEADERS)
+        assert response.status_code == 200
+        assert GID not in response.text
+
+
+def test_superseded_running_delivery_cannot_publish_old_result(directory, monkeypatch):
+    d = directory
+    activate(d, members=["jane"])
+    connector = d.connectors["simulated"]
+    read = connector.read_access
+
+    def revoke_during_read(uid, grant):
+        if uid == "jane":
+            d.command(JILL, "remove", dict(group_id=GID, member_id=uid))
+        return read(uid, grant)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connector, "read_access", revoke_during_read)
+        d.work()
+    assert not d.one("SELECT 1 FROM simulated_access WHERE subject='jane'")
+    d.work()
+    d.work()
+    assert [
+        row["status"] for row in d.rows("SELECT status FROM deliveries ORDER BY id")
+    ] == ["superseded", "delivered"]
+
+
+def test_changed_targets_and_missing_approval_block_projection(
+    directory, portal_client
+):
+    import re
+    from dataclasses import replace
+
+    d = directory
+    gid, target = activate_projection(d)
+    config = d.service.iam_config
+    rule = next(rule for rule in config.projection_rules if rule.target_id == target)
+    d.service.iam_config = replace(
+        config,
+        projection_rules=(
+            *config.projection_rules,
+            replace(rule, target_id="additional"),
+        ),
+    )
+    d.service.run_worker_cycle()
+    for name in (target, "additional"):
+        action = d.one(
+            "SELECT status,last_error FROM provider_action_outbox WHERE subject_id=?",
+            name,
+        )
+        assert action["status"] == "failed"
+        assert "review required" in action["last_error"]
+    d.service.iam_config = config
+    d.db.execute("DELETE FROM portal_settings WHERE kind='projection'")
+    assert not d.projection_allowed("okta", target)
+    page = portal_client.get(f"/directory/groups/{gid}", headers=ADMIN_HEADERS)
+    form = re.search(
+        r'action="/directory/actions/approve_projection">(.*?)</form>', page.text, re.S
+    )
+    assert form and target in form[1]
+    fields = dict(re.findall(r'name="([^"]+)" value="([^"]*)"', form[1]))
+    response = portal_client.post(
+        "/directory/actions/approve_projection", headers=ADMIN_HEADERS, data=fields
+    )
+    assert response.status_code == 302
+    assert d.projection_allowed("okta", target)
+
+
+def test_legacy_local_membership_cannot_override_provider(directory, portal_client):
+    d = directory
+    gid = "approval_managers"
+    d.service.sync_provider(provider_id="okta", direction="inbound")
+    d.db.execute(
+        "INSERT INTO enrollment(group_id,mode,rule,destination) VALUES (?,'manual','','')",
+        (gid,),
+    )
+    d.set_members(gid, "manual", {"jane"})
+    with pytest.raises(DomainValidationError, match="correction"):
+        d.command(JANE, "join", dict(group_id=gid))
+    assert gid not in d.service._expanded_group_ids("jane")
+    assert "jane" not in {m["user_id"] for m in d.members(gid)}
+    assert (
+        gid
+        not in portal_client.get("/directory/users/jane", headers=ADMIN_HEADERS).text
+    )

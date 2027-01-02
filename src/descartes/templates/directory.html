@@ -83,7 +83,15 @@
 <div class="line"><div>Managers &nbsp; {% for m in managers %}{{ person(m) }}{{ ', ' if not loop.last }}{% else %}Unassigned{% endfor %}</div>
 {% if can_join and settings.mode=='manual' %}{% call form('join',gid) %}<button>Request access</button>{% endcall %}{% endif %}</div>
 <p>Enrollment · {{ settings.mode|title }} {% if settings.rule %}<code>{{ settings.rule }}</code>{% endif %}</p>
+{% if rule_error %}<p role="alert">Enrollment paused. Correct the rule and publish it again. {{ rule_error }}</p>{% endif %}
 {% if binding %}<small>{{ binding.app }} / {{ binding.resource_id }} / {{ binding.permission }} · {{ provisioning }}</small>{% endif %}
+{% if projection %}
+{% call form('approve_projection',gid) %}
+<p>Review {{ 'live' if projection.config.live_projection else 'simulated' }} {{ projection.config.route }} targets · {{ projection.config.targets|join(', ') }}</p>
+<p>Users with this permission · {{ projection.subjects|join(', ') or 'None' }}</p>
+<input type="hidden" name="version" value="{{ projection.version }}"><button>Approve projection</button>
+{% endcall %}
+{% endif %}
 {% if viewer.user_id and settings.mode!='manual' %}<details><summary>Request eligibility correction</summary>
 {% call form('correct',gid) %}<label>What needs correcting?<textarea required name="details" maxlength="2000"></textarea></label>
 <button>Send to {{ settings.destination or 'administrators' }}</button>{% endcall %}</details>{% endif %}
@@ -169,7 +177,7 @@
 <section class="panel"><h3>{{ 'Deliveries' if viewer.admin else 'Eligibility corrections' }}</h3>
 {% if view=='admin' %}
 <nav class="line" aria-label="Delivery filters">
-{% for value in ['', 'attention', 'queued', 'running', 'delivered'] %}
+{% for value in ['', 'attention', 'queued', 'running', 'delivered', 'superseded'] %}
 <a href="{{ url_for('portal.admin',status=value) }}" {% if status==value %}aria-current="page"{% endif %}>{{ value|title or 'All' }}{% if value=='attention' %} ({{ attention }}){% endif %}</a>
 {% endfor %}
 </nav>

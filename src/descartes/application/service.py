@@ -2386,6 +2386,13 @@ class IdentityLifecycleService:
             user_snapshots = connector.fetch_users()
             group_snapshots = connector.fetch_groups()
             membership_snapshots = connector.fetch_group_memberships()
+            # Preflight before importing users. Recheck inside the group write transaction.
+            for snapshot in group_snapshots:
+                mapping = self._inbound_group_mapping(
+                    provider_id=provider_id, external_group_id=snapshot.external_id
+                )
+                group_id = mapping.canonical_group_id if mapping else f"{provider_id.value}:group:{snapshot.external_id}"
+                self._check_group_owner(group_id, provider_id, snapshot.external_id)
             external_user_map: dict[str, str] = {}
             for snapshot in user_snapshots:
                 user = self._find_or_create_user_from_snapshot(snapshot=snapshot, actor=actor, occurred_at=occurred_at)
@@ -2438,16 +2445,15 @@ class IdentityLifecycleService:
                     )
                 )
 
-            group_memberships = self._provider_group_memberships(
-                provider_id=provider_id,
-                group_snapshots=group_snapshots,
-                membership_snapshots=membership_snapshots,
-                external_user_map=external_user_map,
-                occurred_at=occurred_at,
-            )
-
             source = f"provider_sync:{provider_id.value}"
             with self.store.transaction():
+                group_memberships = self._provider_group_memberships(
+                    provider_id=provider_id,
+                    group_snapshots=group_snapshots,
+                    membership_snapshots=membership_snapshots,
+                    external_user_map=external_user_map,
+                    occurred_at=occurred_at,
+                )
                 self.store.replace_relationships_for_source(
                     source=source,
                     provider_id=provider_id,
@@ -2821,6 +2827,7 @@ class IdentityLifecycleService:
         payload: dict[str, str],
         actor: str,
         external_id: str | None = None,
+        force: bool = False,
     ) -> ProviderActionRecord:
         payload_items = tuple(sorted(payload.items()))
         existing = self.store.get_provider_action(provider_id=provider_id, idempotency_key=idempotency_key)
@@ -2862,7 +2869,7 @@ class IdentityLifecycleService:
             and existing.payload == payload_items
             and existing.external_id == external_id
         )
-        if same_payload and existing.status == ProviderActionStatus.SUCCEEDED:
+        if not force and same_payload and existing.status == ProviderActionStatus.SUCCEEDED:
             return existing
 
         updated = ProviderActionRecord(
@@ -3080,6 +3087,17 @@ class IdentityLifecycleService:
                 retryable=False,
                 error="Group projection is no longer configured.",
                 error_code="projection_removed",
+            )
+        if not self.directory.projection_allowed(action.provider_id.value, payload["group_external_id"]):
+            return ProviderOperationResult(
+                provider_id=action.provider_id,
+                action=action.action_type.value,
+                success=False,
+                external_id=payload["group_external_id"],
+                correlation_id=correlation_id,
+                retryable=False,
+                error="Projection configuration changed. Administrator review required.",
+                error_code="projection_review_required",
             )
         current = self._desired_group_memberships(action.provider_id)
         result = connector.reconcile_group_memberships(
@@ -3564,7 +3582,21 @@ class IdentityLifecycleService:
                     continue
                 expanded.add(membership.group_id)
                 changed = True
+        # A conflicting local ID cannot stand in for an inbound projection source.
+        for mapping in self.iam_config.inbound_group_mappings:
+            if mapping.canonical_group_id in expanded:
+                group = self.store.get_group(mapping.canonical_group_id)
+                if not group or (group.provider_id, group.external_id) != (
+                    mapping.provider_id, mapping.external_group_id
+                ):
+                    expanded.discard(mapping.canonical_group_id)
         return expanded
+
+    def _check_group_owner(self, group_id: str, provider_id: ProviderId, external_id: str) -> GroupRecord | None:
+        existing = self.store.get_group(group_id)
+        if existing and (existing.provider_id != provider_id or existing.external_id != external_id):
+            raise DomainValidationError(f"Group ownership conflict for '{group_id}'. Resolve the inbound mapping.")
+        return existing
 
     def _ensure_canonical_group(
         self,
@@ -3584,7 +3616,7 @@ class IdentityLifecycleService:
             group_id = mapping.canonical_group_id
             group_name = mapping.display_name
             group_description = mapping.description
-        existing = self.store.get_group(group_id)
+        existing = self._check_group_owner(group_id, provider_id, external_id)
         group = GroupRecord(
             group_id=group_id,
             name=group_name,

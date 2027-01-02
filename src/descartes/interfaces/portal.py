@@ -74,8 +74,10 @@ def person(uid):
     d = directory()
     profile = d.profile(uid)
     memberships = d.rows(
-        """SELECT DISTINCT g.group_id,g.name,'Active' status FROM groups g
-        JOIN group_memberships m USING(group_id) WHERE m.member_id=? AND m.member_type='user'
+        """SELECT DISTINCT g.group_id,g.name AS name,'Active' status FROM groups g
+        JOIN group_memberships m USING(group_id) JOIN users u ON u.user_id=m.member_id
+        WHERE (g.provider_id IS NULL OR m.provider_id=g.provider_id)
+        AND u.status='active' AND m.member_id=? AND m.member_type='user'
         UNION SELECT g.group_id,g.name,'Pending' FROM groups g JOIN access_requests r
         ON g.group_id=r.subject WHERE kind='join' AND requester=? AND status='pending'
         ORDER BY name""",
@@ -84,7 +86,7 @@ def person(uid):
     )
     owned = d.rows(
         """SELECT g.* FROM groups g JOIN group_managers m USING(group_id)
-                      WHERE m.user_id=? ORDER BY g.name""",
+                      JOIN users u USING(user_id) WHERE u.status='active' AND m.user_id=? ORDER BY g.name""",
         uid,
     )
     return render(
@@ -109,6 +111,13 @@ def group(gid):
     managers = d.managers(gid)
     ids = {u["user_id"] for u in managers}
     members = d.members(gid)
+    qualifying = set()
+    rule_error = None
+    if settings["mode"] == "descartes" and (viewer.admin or viewer.user_id in ids):
+        try:
+            qualifying = d.match("descartes", settings["rule"], stored=True)
+        except IdentityLifecycleError as exc:
+            rule_error = str(exc)
     pending = d.rows(
         """SELECT r.id,u.user_id,u.name,u.email FROM access_requests r
         JOIN users u ON r.requester=u.user_id
@@ -129,9 +138,9 @@ def group(gid):
         can_join=viewer.user_id
         and not any(u["user_id"] == viewer.user_id for u in members + pending),
         provisioning=d.provisioning_status(gid),
-        qualifying=d.match("descartes", settings["rule"])
-        if settings["mode"] == "descartes" and (viewer.admin or viewer.user_id in ids)
-        else set(),
+        projection=d.projection_review(gid) if viewer.admin else None,
+        qualifying=qualifying,
+        rule_error=rule_error,
         manual_ids=d.source_members(gid, "manual"),
         binding=d.one("SELECT * FROM group_bindings WHERE group_id=?", gid),
     )
@@ -213,7 +222,7 @@ def admin():
     }
     page = max(1, request.args.get("page", 1, type=int))
     status = request.args.get("status", "")
-    if status not in ("", "attention", "running", "queued", "delivered"):
+    if status not in ("", "attention", "running", "queued", "delivered", "superseded"):
         abort(400, "Invalid delivery status.")
     attention = d.one("SELECT count(*) n FROM deliveries WHERE status='attention'")["n"]
     count = d.one(
@@ -313,7 +322,7 @@ def execute(action):
     flash(
         "Request submitted." if "request_id" in result else "Changes saved.", "success"
     )
-    if action in ("configure", "publish", "join", "remove"):
+    if action in ("configure", "publish", "join", "remove", "approve_projection"):
         return redirect(url_for("portal.group", gid=data["group_id"]))
     if action in ("route", "retry"):
         return redirect(url_for("portal.admin"))

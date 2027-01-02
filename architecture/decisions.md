@@ -252,6 +252,16 @@ A worker uses a unique claim token in the existing outbox correlation field whil
 
 See the [runtime guide](runtime-topology.md) for queue recovery and the [directory guide](../docs/directory.md) for the user-visible behavior.
 
+### Decision 16 — Preserve approval and enrollment authority during reconciliation
+
+Provider bindings store their approved route, target IDs and execution mode in `portal_settings` under `projection`, keyed by group ID. Activation writes this record in the approval transaction. Before a membership write, the shared provider outbox checks the worker configuration against approvals covering the current or previously approved target. A mismatch fails that action. An administrator can renew approval from the group page. The review version includes the binding, previous approval, proposed configuration and current permission holders. Renewal stages a fresh write even for a previously successful payload.
+
+Each direct delivery describes one desired population. A change atomically marks the previous unfinished job `superseded` and queues a new snapshot. The worker checks the current job and attempt before each write and conditionally records completion. A connector call already in flight can still complete. Drift checks repair differences on later cycles. Delivery cannot guarantee immediate remote revocation during an outage.
+
+Inbound sync checks group ownership before importing people and again inside the transaction that replaces group memberships. A matching provider and external ID may refresh a group. An ownership change requires explicit resolution outside sync. Local rows left on a provider group cannot grant membership. A local ID collision cannot supply a provider-mapped group projection.
+
+Reconciliation accepts legacy saved rules up to 2,048 characters while new submissions remain bounded at 1,000. Invalid enrollment clears the affected rule-derived set, records `ENROLLMENT_INVALID` once until recovery and allows lifecycle operations to continue. Independent manager assignments still apply. Directory membership and ownership views filter inactive users.
+
 ## Operational considerations
 
 Observability:

@@ -36,7 +36,7 @@ An operator acts as administrator. A manager must have an active assignment for 
 
 Managers and administrators can replace the manager list. Save at least two distinct active people. In manual groups, `keep=true` retains outgoing managers as manual members. Removing the manager assignment alone leaves any independent membership intact. Rule groups reject manual exceptions.
 
-**Member of** shows direct group memberships and pending joins. **Owner of** lists manager assignments. The group table shows active users and pending joins. It uses the earliest available manual, manager or local rule membership timestamp. Provider-only dates are unknown. Signed-in directory viewers can see pending joins on these pages. The Requests page limits full records to the requester, relevant join managers and administrators.
+**Member of** shows active direct memberships and pending joins. **Owner of** lists active manager assignments. Inactive users retain historical records but appear in neither active list. The group table shows active users and pending joins. It uses the earliest available manual, manager or local rule membership timestamp. Provider-only dates are unknown. Signed-in directory viewers can see pending joins on these pages. The Requests page limits full records to the requester, relevant join managers and administrators.
 
 For Descartes rules, the default `direct` policy lets managers publish. Under `review`, manager publication submits a proposal for administrator approval. Under `admin`, only administrators can preview and publish. Managers can set a policy at least as restrictive as the administrator’s minimum. Administrators may publish directly. If the preview becomes stale, preview again. A stale pending proposal must be denied before the same manager can resubmit it.
 
@@ -67,11 +67,19 @@ This example sends a proposal to `POST /api/v1/directory/create` on a fresh inst
 
 Manual groups accept explicit members. Descartes rules use the mode `descartes` and conditions such as `department = "IT" AND (team = "Support" OR title CONTAINS "Engineer")`. Profile fields follow `config/iam.yaml` priorities. Optional title, team, subteam, start_date and gitlab values come from provider snapshot attributes. Use the local canonical group ID of a synchronized provider group as the rule for okta or entra. Provider rules stay with their provider.
 
-The visual builder and advanced editor use the same grammar. Compare `user_id`, `name`, `email`, `department`, `manager`, `role` or any optional profile field with a double-quoted string. Comparisons support `=`, `!=` and `CONTAINS` and ignore case. A missing field never matches, even with `!=`. Parentheses override the default precedence of `AND` before `OR`. Expressions are limited to 1,000 characters. `matches` returns names for the expression alone. `preview` includes managers and reports the membership changes by user ID.
+The visual builder and advanced editor use the same grammar. Compare `user_id`, `name`, `email`, `department`, `manager`, `role` or any optional profile field with a double-quoted string. Comparisons support `=`, `!=` and `CONTAINS` and ignore case. A missing field never matches, even with `!=`. Parentheses override the default precedence of `AND` before `OR`. New expressions and edits are limited to 1,000 characters. Descartes still evaluates saved expressions up to the earlier 2,048-character limit. If a saved rule cannot be evaluated, its rule-derived members lose that source of access. Manager membership remains independent. Managers and administrators can correct the expression on the group page. Other groups and employee terminations continue to process. `matches` returns names for the expression alone. `preview` includes managers and reports the membership changes by user ID.
 
 The administrator must review again if the route, targets or initial member list changes before approval. The request remains pending. Denial does not require a review version. Refresh an older Admin tab before approving.
 
 Approval pins the provisioning route to that binding. Simulated grants stay in SQLite. GitLab, AWS and Slack catalog entries are examples. No direct live application connector is bundled. Identity routes need an exact permission mapping in the existing projection rules. Provider group confirmation establishes membership only. The existing optional live Okta path remains subject to its original configuration.
+
+## Changes after approval
+
+For provider groups, the approval covers the live or simulated execution mode and the exact target IDs. Missing approval records and changed configurations block affected writes. Align the web and worker configuration first. If the change is intentional, an administrator must open the group, check the mode, targets and current users, and select **Approve projection**. The browser submits `group_id`, `version` and the CSRF token to `POST /directory/actions/approve_projection`. A stale review requires a refresh. A removed mapping must be restored or replaced before review.
+
+For direct connectors, a membership change supersedes unfinished deliveries for the same binding. The worker attempts removals first and continues with other users after a failure. Admin lists superseded jobs for history. Only the latest failed job can be retried.
+
+Inbound sync rejects a canonical group ID already owned locally or by a different provider identity. Resolve the mapping explicitly before retrying sync. A synchronized group accepts only memberships from its owning provider, even if an earlier build left local memberships or manual settings behind.
 
 ## Ticket delivery
 
