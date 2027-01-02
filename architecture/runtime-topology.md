@@ -28,7 +28,9 @@ Run `uv run descartes-worker --db-path "$db" --once` for one cycle. **Leave at l
 | Eligibility correction | `deliveries` with kind `correction` | A missing destination immediately requires administrator attention. Check the external system before retrying an uncertain delivery. |
 | Identity provider group projection | `provider_action_outbox` | Inspect Sync for provider errors. Retry or quarantine through provider remediation. |
 
-A failed application job or a correction to a deduplicating destination can retry once automatically after 60 seconds. Other failures require attention. An administrator can retry a correction after setting a destination if there were no attempts. After any attempt the selected destination must support deduplication. Admin lists up to 100 deliveries, with attention items first. The [webhook contract](../docs/directory.md#ticket-delivery) applies to both app and worker configuration.
+A failed application job or a correction to a deduplicating destination can retry once automatically after 60 seconds. Other failures require attention. An administrator can retry a correction after setting a destination if there were no attempts. After an attempt the original destination must support deduplication. The worker records an endpoint fingerprint before sending and blocks retries if the URL changes. Older attempted reports without a fingerprint require manual verification. Admin shows the full backlog in pages of 100. Filter by status with `/admin?status=attention&page=2`. The attention count covers all pages.
+
+For provider actions, the worker records superseded completions as `PROVIDER_ACTION_SUPERSEDED`. A removed projection mapping fails only its own job. Inspect the mapping before retrying. Use the same build for all workers during rollout so that every writer checks claim ownership. The [webhook contract](../docs/directory.md#ticket-delivery) applies to both app and worker configuration.
 
 ## Disposable demo
 

@@ -216,13 +216,15 @@ The portal maps an authenticated account to an active user ID before applying gr
 
 Keep assignments in `group_managers` separate from membership sources. Manual and Descartes groups include active managers in membership. For externally controlled groups the source provider determines eligibility, so a manager can work without receiving the permission. Require two distinct active managers on save. A later deactivation can leave fewer than two, which raises an Admin alert. One remaining manager can still approve joins.
 
+The legacy operator membership service rejects changes to enrolled groups, including nested additions. Group metadata retains its own edit policy. The operator read model aggregates sources by user so a manager who also matches the rule appears once. Canonical lifecycle changes update eligibility and queue delivery before the transaction commits.
+
 Directory profiles and group pages expose pending joins to other directory viewers. Request details and correction reports have narrower audiences. This distinction matters when choosing which employees can browse the directory.
 
 ### Decision 14 — Commit approval and access intent together
 
 The portal routes share `Directory.command`. It starts a SQLite `BEGIN IMMEDIATE` transaction before checking authority. This serializes competing decisions. A partial unique index permits only one pending request for each kind, subject and requester. Duplicate submissions and failed validations roll back.
 
-A creation proposal contains the scoped grant, enrollment settings, managers and initial members. Approval checks the catalog and the current application route again. It creates the group, records a unique binding, assigns managers, reconciles membership and stages delivery in the same transaction. A missing route leaves the request pending. A later route change applies to future activations. Existing bindings retain their route.
+A creation proposal contains the scoped grant, enrollment settings, managers and initial members. The administrator reviews a version derived from the request ID, proposal, resolved route, projection targets, matching users and effective initial members. Approval checks that version and the catalog inside the write transaction. A stale review leaves the proposal pending until an administrator reviews it again. It creates the group, records a unique binding, assigns managers, reconciles membership and stages delivery in the same transaction. A missing route leaves the request pending. A later route change applies to future activations. Existing bindings retain their route.
 
 Rule publication compares a fresh membership preview with the submitted version. A change to the expression, enrollment revision, current membership or proposed membership invalidates the preview. Review also requires the original requester to still manage the group. This protects the reviewer from applying an outdated membership change at the cost of another preview when the population changes.
 
@@ -245,6 +247,8 @@ flowchart TD
 ```
 
 The worker handles two kinds of durable work. Provider actions use the existing outbox and provider remediation tools. Directory deliveries cover direct application access and correction reports. Each uses its own status and retry rules. A correction has no path to a membership grant. Successful provider projection confirms a group update only. An application may still need to consume that group.
+
+A worker uses a unique claim token in the existing outbox correlation field while processing. Completion updates only a matching active claim. If an older projection finishes after a newer write, the worker keeps the latest payload and schedules reconciliation. An obsolete target records a terminal failure for that action. Direct application jobs record desired subjects and compare settled state with the connector outside the write transaction to detect drift.
 
 See the [runtime guide](runtime-topology.md) for queue recovery and the [directory guide](../docs/directory.md) for the user-visible behavior.
 

@@ -61,10 +61,10 @@ Flask resolves an authenticated `OperatorPrincipal` and uses its actor for audit
 The service exposes a `directory` object. These operations live in `application/directory.py` and share the service store. They are separate from the lifecycle method inventory below.
 
 - `profile(uid)` combines the canonical user, manager chain and optional provider metadata. Each optional field uses the first nonblank value in configured order, defaulting to Entra then Okta.
-- `command(viewer, action, data)` runs authorization and writes in one SQLite transaction. It returns a request ID, delivery ID, membership preview or status. The portal handles `parse` and `matches` separately. See the [action reference](directory.md#routes-and-connectors).
+- `command(viewer, action, data)` runs authorization and writes in one SQLite transaction. It returns a request ID, delivery ID, membership preview or status. Administrators call `review` with a creation request ID before approving. The version binds the request, route, targets and membership impact. The portal handles `parse` and `matches` separately. See the [action reference](directory.md#routes-and-connectors).
 - `preview(gid, rule)` returns added and removed user IDs plus a version derived from group ID, revision, expression, current members and proposed members. Publication recomputes the version, including when an administrator approves a reviewed edit.
 - `reconcile(gid)` updates membership sources, marks pending joins fulfilled when membership already exists and stages changes for the bound permission.
-- `work()` refreshes enrollment and processes due delivery jobs. Only unfiltered `run_worker_cycle()` calls it. The [runtime guide](../architecture/runtime-topology.md) distinguishes directory deliveries from provider actions.
+- `work()` refreshes enrollment and processes due delivery jobs. Only unfiltered `run_worker_cycle()` calls it. Canonical user creation, profile and role changes, termination and reactivation call `refresh_enrollments()` inside the existing transaction. The [runtime guide](../architecture/runtime-topology.md) distinguishes directory deliveries from provider actions.
 
 ## Usage
 

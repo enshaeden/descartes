@@ -102,7 +102,11 @@ Use the [action table](directory.md#routes-and-connectors) for required fields a
 
 A successful submission returns HTTP 200 with a numeric `request_id` and `status` of `pending`. A group manager can send that ID and `"decision":"approved"` to `POST /api/v1/directory/decide`. Review requests in the [WebGUI](directory.md#test-the-three-roles). There is no JSON request-list endpoint. Approval records local membership. Check delivery separately.
 
-Duplicate pending requests, stale rule previews and blocked activation return 400. Missing credentials return 401. A signed-in user without the required authority receives 403.
+For a new application group, the administrator first sends `{"id":5}` to `POST /api/v1/directory/review`, substituting the pending request ID. Check the returned `proposal`, `route`, `live_projection`, `targets` and `initial_members`. Submit the returned `version` with `id` and `decision` to `POST /api/v1/directory/decide`. If the review expires, load and inspect the new review before approving. Older clients that omit this field cannot approve group creation. Other decisions still use just the ID and decision.
+
+The OpenAPI document lists each directory action as a separate path with its own required fields. The client URLs remain the same. Directory rule expressions accept up to 1,000 characters.
+
+Duplicate pending requests, stale creation or rule reviews and blocked activation return 400. Missing credentials return 401. A signed-in user without the required authority receives 403.
 
 
 ### Health
@@ -124,6 +128,8 @@ Duplicate pending requests, stale rule previews and blocked activation return 40
 | `POST` | `/api/v1/users/{user_id}/reactivate` | Reactivate a terminated user. |
 
 ### Groups
+
+Operator group detail returns `is_editable` for metadata and `membership_editable` for legacy membership changes. The `direct_members` list groups records by user and includes a `sources` array. The `memberships` list retains individual source records. Enrolled groups require the directory workflow for membership changes.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

@@ -48,47 +48,200 @@ paths:
                         detail: {type: [string, 'null'], description: User email or null for groups}
         '401': {description: Missing or invalid Basic credentials}
         '403': {description: No directory access}
-  /api/v1/directory/{action}:
+  /api/v1/directory/join:
     post:
       tags: [directory]
-      summary: Perform a directory action for the authenticated caller
-      description: |
-        The path selects the command. Use the matching request fields below.
-        - join and correct require an active mapped user.
-        - remove and decisions on joins require an active manager of that group.
-        - configure requires a manager or administrator. Only administrators change minimum.
-        - preview and publish follow the group editing policy.
-        - route, retry and decisions on creation or reviewed rules require an administrator.
-        - create, parse and matches accept an active mapped employee or administrator.
-      parameters:
-        - name: action
-          in: path
-          required: true
-          schema:
-            type: string
-            enum: [join, remove, decide, create, configure, preview, publish, parse, matches, correct, route, retry]
+      summary: Request manual membership for the mapped user
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/DirectoryCommand'
-            examples:
-              join:
-                value: {group_id: app-slack-workspace-admin}
-              create:
-                value: {app: github, resource_type: repository, resource_id: acme/tools, permission: write, managers: [jill, sun], members: [jane], mode: manual}
-              decide:
-                value: {id: 3, decision: approved}
+              $ref: '#/components/schemas/DirectoryJoin'
       responses:
-        '200':
-          description: Successful local operation. Pending submissions and queued deliveries do not confirm access.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DirectoryResult'
-        '400': {description: Invalid fields, duplicate request, stale preview or blocked activation}
-        '401': {description: Missing or invalid Basic credentials}
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/remove:
+    post:
+      tags: [directory]
+      summary: Remove a manual membership as a group manager
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryRemove'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/create:
+    post:
+      tags: [directory]
+      summary: Propose an application group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryCreate'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/review:
+    post:
+      tags: [directory]
+      summary: Review pending creation and obtain the administrator approval version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryReview'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/decide:
+    post:
+      tags: [directory]
+      summary: Decide a request as its manager or administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryDecide'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/configure:
+    post:
+      tags: [directory]
+      summary: Replace managers and update group settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryConfigure'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/preview:
+    post:
+      tags: [directory]
+      summary: Preview the membership change for a Descartes rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryPreview'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/publish:
+    post:
+      tags: [directory]
+      summary: Publish a previewed rule or submit it for review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryPublish'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/parse:
+    post:
+      tags: [directory]
+      summary: Parse a rule expression
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryParse'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/matches:
+    post:
+      tags: [directory]
+      summary: List active names matching an expression
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryMatches'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/correct:
+    post:
+      tags: [directory]
+      summary: Report an eligibility issue for the mapped user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryCorrect'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/route:
+    post:
+      tags: [directory]
+      summary: Set the administrator provisioning route for future groups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryRoute'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
+        '403': {description: Insufficient authority}
+  /api/v1/directory/retry:
+    post:
+      tags: [directory]
+      summary: Retry a delivery requiring administrator attention
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DirectoryRetry'
+      responses:
+        '200': {$ref: '#/components/responses/DirectorySuccess'}
+        '400': {description: Invalid fields or stale review}
+        '401': {description: Missing or invalid credentials}
         '403': {description: Insufficient authority}
   /api/v1/healthz:
     get:
@@ -818,6 +971,12 @@ components:
         type: integer
         minimum: 1
   responses:
+    DirectorySuccess:
+      description: Local result. A pending request or queued job does not confirm delivery.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DirectoryResult'
     BadRequest:
       description: Bad request or domain validation failure
       content:
@@ -837,15 +996,21 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
   schemas:
-    DirectoryCommand:
+    DirectoryJoin:
       type: object
-      description: |
-        Supply the fields for the selected action. For create, rule is required
-        for non-manual modes and members must then be empty. For okta or entra,
-        rule identifies a synchronized source group. For descartes it is an expression.
+      required: [group_id]
+      properties:
+        group_id: {type: string}
+    DirectoryRemove:
+      type: object
+      required: [group_id, member_id]
       properties:
         group_id: {type: string}
         member_id: {type: string}
+    DirectoryCreate:
+      type: object
+      required: [app, resource_type, resource_id, permission, mode, managers]
+      properties:
         app: {type: string}
         resource_type: {type: string}
         resource_id: {type: string, minLength: 1, maxLength: 160}
@@ -853,31 +1018,90 @@ components:
         mode: {type: string, enum: [manual, descartes, okta, entra]}
         managers: {type: array, minItems: 2, items: {type: string}, description: At least two distinct active user IDs}
         members: {type: array, items: {type: string}, default: []}
-        keep: {type: boolean, description: Retain outgoing managers as manual members}
-        policy: {type: string, enum: [direct, review, admin]}
-        minimum: {type: string, enum: [direct, review, admin]}
-        destination: {type: string, description: Configured correction destination name}
         rule: {type: string}
-        version: {type: string, description: Version returned by preview}
-        details: {type: string, minLength: 1, description: Only the first 2000 characters are sent}
-        route: {type: string, enum: [simulated, okta, entra]}
+        destination: {type: string, description: Configured correction destination name}
+      allOf:
+        - if:
+            properties: {mode: {enum: [descartes, okta, entra]}}
+          then:
+            required: [rule]
+            properties: {members: {maxItems: 0}}
+        - if:
+            properties: {mode: {const: descartes}}
+          then:
+            properties: {rule: {maxLength: 1000}}
+    DirectoryReview:
+      type: object
+      required: [id]
+      properties:
+        id:
+          oneOf:
+            - {type: integer, minimum: 0, maximum: 999999999999999999}
+            - {type: string, pattern: '^[0-9]{1,18}$'}
+    DirectoryDecide:
+      description: Approval of a creation requires the current version from review. Joins, reviewed rules and denials use the request ID and decision alone.
+      type: object
+      required: [id, decision]
+      properties:
         id:
           oneOf:
             - {type: integer, minimum: 0, maximum: 999999999999999999}
             - {type: string, pattern: '^[0-9]{1,18}$'}
         decision: {type: string, enum: [approved, denied]}
-      anyOf:
-        - {title: join, required: [group_id]}
-        - {title: remove, required: [group_id, member_id]}
-        - {title: configure, required: [group_id, managers]}
-        - {title: create, required: [app, resource_type, resource_id, permission, mode, managers]}
-        - {title: preview, required: [group_id, rule]}
-        - {title: publish, required: [group_id, rule, version]}
-        - {title: parse or matches, required: [rule]}
-        - {title: decide, required: [id, decision]}
-        - {title: correct, required: [group_id, details]}
-        - {title: route, required: [app, route]}
-        - {title: retry, required: [id]}
+        version: {type: string, description: Required from review for creation approval or preview for rule publication}
+    DirectoryConfigure:
+      type: object
+      required: [group_id, managers]
+      properties:
+        group_id: {type: string}
+        managers: {type: array, minItems: 2, items: {type: string}, description: At least two distinct active user IDs}
+        keep: {type: boolean, description: Keep outgoing managers as manual members}
+        policy: {type: string, enum: [direct, review, admin]}
+        minimum: {type: string, enum: [direct, review, admin]}
+        destination: {type: string, description: Configured correction destination name}
+    DirectoryPreview:
+      type: object
+      required: [group_id, rule]
+      properties:
+        group_id: {type: string}
+        rule: {type: string, maxLength: 1000}
+    DirectoryPublish:
+      type: object
+      required: [group_id, rule, version]
+      properties:
+        group_id: {type: string}
+        rule: {type: string, maxLength: 1000}
+        version: {type: string, description: Required from review for creation approval or preview for rule publication}
+    DirectoryParse:
+      type: object
+      required: [rule]
+      properties:
+        rule: {type: string, maxLength: 1000}
+    DirectoryMatches:
+      type: object
+      required: [rule]
+      properties:
+        rule: {type: string, maxLength: 1000}
+    DirectoryCorrect:
+      type: object
+      required: [group_id, details]
+      properties:
+        group_id: {type: string}
+        details: {type: string, minLength: 1, description: Only the first 2000 characters are sent}
+    DirectoryRoute:
+      type: object
+      required: [app, route]
+      properties:
+        app: {type: string}
+        route: {type: string, enum: [simulated, okta, entra]}
+    DirectoryRetry:
+      type: object
+      required: [id]
+      properties:
+        id:
+          oneOf:
+            - {type: integer, minimum: 0, maximum: 999999999999999999}
+            - {type: string, pattern: '^[0-9]{1,18}$'}
     DirectoryResult:
       type: object
       oneOf:
@@ -896,10 +1120,21 @@ components:
             added: {type: array, items: {type: string}}
             removed: {type: array, items: {type: string}}
             version: {type: string}
+        - required: [id, proposal, route, live_projection, matches, targets, initial_members, version]
+          properties:
+            id: {type: integer}
+            proposal: {$ref: '#/components/schemas/DirectoryCreate'}
+            route: {type: [string, 'null']}
+            live_projection: {type: boolean}
+            targets: {type: array, items: {type: string}}
+            matches: {type: array, items: {type: string}}
+            initial_members: {type: array, items: {type: string}}
+            version: {type: string}
         - required: [tree]
           properties:
             tree: {type: array, items: {}, description: Parsed rule expression}
         - required: [matches]
+          not: {required: [proposal]}
           properties:
             matches: {type: array, items: {type: string}, description: Matching active user names}
     ErrorResponse:

@@ -12,8 +12,8 @@ TOKEN = re.compile(r'\s*(\(|\)|!=|=|[a-zA-Z_]+|"(?:[^"\\]|\\.)*")')
 
 def parse_rule(text: str) -> tuple:
     """Parse OR, AND and parenthesized comparisons without executing expressions."""
-    if len(text) > 2048:
-        raise DomainValidationError("Limit rules to 2048 characters.")
+    if len(text) > 1000:
+        raise DomainValidationError("Limit rules to 1000 characters.")
     text = text.strip()
     pos = 0
 

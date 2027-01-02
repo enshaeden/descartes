@@ -115,7 +115,7 @@ The [demo launcher](directory.md#test-the-three-roles) runs three copies of the 
 | `GET` | `/directory/groups/<gid>` | Membership and settings. | Path param: `gid` | HTML. | No. | Directory viewer. | Internal UI route. | `directory.members` |
 | `GET` | `/directory/new` | Propose a group. | None. | HTML. | No. | Mapped employee or administrator. | Internal UI route. | `list_applications` |
 | `GET` | `/directory/requests` | Review requests. | None. | HTML. | No. | Mapped employee or administrator. | Internal UI route. | `requests_for_viewer` |
-| `GET` | `/admin` | Routes and alerts. | None. | HTML. | No. | Administrator. | Internal UI route. | `requests_for_viewer` |
+| `GET` | `/admin` | Routes, approvals and delivery backlog. | Query params: `page`, `status` | HTML. | No. | Administrator. | Internal UI route. | `requests_for_viewer` |
 | `POST` | `/directory/actions/<action>` | Submit a directory action. | Path param: `action` Form fields: `_csrf_token` plus action-specific payload described in the directory guide. | Redirect after changes, HTML for preview, JSON for parse and matches. | Yes. | Action-specific authority. | Internal UI route. | `directory.command`, `parse_rule`, `directory.match` |
 
 ### User routes

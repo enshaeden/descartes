@@ -1,5 +1,6 @@
 """Operator-configured ticket destinations. Never follow redirects."""
 
+import hashlib
 import json
 from http.client import HTTPSConnection, HTTPException
 from urllib.parse import urlsplit
@@ -13,6 +14,8 @@ class TicketWebhook:
                 "Ticket destinations require HTTPS without embedded credentials."
             )
         self.deduplicates = deduplicates
+        # Never persist the URL itself, which may contain sensitive query parameters.
+        self.destination_id = hashlib.sha256(url.encode()).hexdigest()
 
     def __call__(self, report, request_id):
         conn = HTTPSConnection(self.url.hostname, self.url.port, timeout=5)

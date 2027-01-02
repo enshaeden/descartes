@@ -37,6 +37,7 @@ from descartes.domain.iam import (
     ProviderActionRecord,
     ProviderActionStatus,
     ProviderActionType,
+    ProviderOperationResult,
     ProviderId,
     ProviderProjectionBinding,
     RelationshipTuple,
@@ -168,6 +169,8 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
 
+            self.directory.refresh_enrollments()
+
         self._reconcile_user_to_outbound_providers(
             user_id=user.user_id,
             actor=actor,
@@ -221,6 +224,8 @@ class IdentityLifecycleService:
                 actor=actor,
                 occurred_at=timestamp,
             )
+
+            self.directory.refresh_enrollments()
 
         self._reconcile_user_to_outbound_providers(
             user_id=user.user_id,
@@ -284,6 +289,8 @@ class IdentityLifecycleService:
                 occurred_at=timestamp,
             )
 
+            self.directory.refresh_enrollments()
+
         self._reconcile_user_to_outbound_providers(
             user_id=user.user_id,
             actor=actor,
@@ -336,6 +343,8 @@ class IdentityLifecycleService:
                 actor=actor,
                 occurred_at=timestamp,
             )
+
+            self.directory.refresh_enrollments()
 
         self._reconcile_user_to_outbound_providers(
             user_id=user.user_id,
@@ -1094,6 +1103,8 @@ class IdentityLifecycleService:
                         occurred_at=timestamp,
                     )
 
+            self.directory.refresh_enrollments()
+
         if updated_user.status == UserStatus.ACTIVE:
             self._reconcile_user_to_outbound_providers(
                 user_id=user.user_id,
@@ -1354,6 +1365,7 @@ class IdentityLifecycleService:
                 drift_counts.get(group.external_id, 0) if group.external_id else 0
             )
             summary["is_editable"] = self._group_is_editable(group)
+            summary["membership_editable"] = self._membership_is_editable(group)
             if self._matches_group_filters(group=summary, filters=filters):
                 groups.append(summary)
         page_items, pagination = self._paginate_items(groups, page=page, per_page=per_page)
@@ -1372,14 +1384,15 @@ class IdentityLifecycleService:
         group = self._require_group(group_id)
         memberships = self.store.list_group_memberships(group_id=group.group_id)
         parent_memberships = self.store.list_group_memberships(member_id=group.group_id)
-        direct_user_members = []
+        direct_user_members: dict[str, dict] = {}
         nested_groups = []
         for membership in memberships:
             payload = membership.to_dict()
             if membership.member_type == GroupMemberType.USER:
                 member = self.store.get_user(membership.member_id)
                 payload["member"] = member.to_dict() if member else None
-                direct_user_members.append(payload)
+                row = direct_user_members.setdefault(membership.member_id, {**payload, "sources": []})
+                row["sources"].append(membership.source)
             else:
                 nested = self.store.get_group(membership.member_id)
                 payload["member"] = nested.to_dict() if nested else None
@@ -1439,7 +1452,8 @@ class IdentityLifecycleService:
         return {
             "group": group.to_dict(),
             "is_editable": self._group_is_editable(group),
-            "direct_members": direct_user_members,
+            "membership_editable": self._membership_is_editable(group),
+            "direct_members": list(direct_user_members.values()),
             "nested_groups": nested_groups,
             "parent_groups": parent_groups,
             "memberships": [membership.to_dict() for membership in memberships],
@@ -1615,6 +1629,7 @@ class IdentityLifecycleService:
             updated_at=timestamp,
         )
         with self.store.transaction():
+            self._require_manual_group(group.group_id)
             self.store.upsert_group_membership(membership)
             self.store.append_audit_event(
                 event_type="GROUP_MEMBER_ADDED",
@@ -1662,6 +1677,7 @@ class IdentityLifecycleService:
             )
 
         with self.store.transaction():
+            self._require_manual_group(group.group_id)
             self.store.delete_group_membership(
                 group_id=group.group_id,
                 member_type=resolved_member_type,
@@ -3055,7 +3071,16 @@ class IdentityLifecycleService:
         # Never apply stale membership snapshots to an unmapped target.
         if not any(rule.provider_id == action.provider_id and rule.target_id == payload["group_external_id"]
                    for rule in self.iam_config.projection_rules):
-            raise DomainValidationError("Group projection is no longer configured.")
+            return ProviderOperationResult(
+                provider_id=action.provider_id,
+                action=action.action_type.value,
+                success=False,
+                external_id=payload["group_external_id"],
+                correlation_id=correlation_id,
+                retryable=False,
+                error="Group projection is no longer configured.",
+                error_code="projection_removed",
+            )
         current = self._desired_group_memberships(action.provider_id)
         result = connector.reconcile_group_memberships(
             group_external_id=payload["group_external_id"],
@@ -4422,12 +4447,18 @@ class IdentityLifecycleService:
             raise NotFoundError(f"User '{user_id}' was not found.")
         return user
 
+    def _membership_is_editable(self, group: GroupRecord) -> bool:
+        # Once enrolled, all manual changes must use the manager-checked portal.
+        return self._group_is_editable(group) and not self.directory.one(
+            "SELECT 1 FROM enrollment WHERE group_id=?", group.group_id
+        )
+
     def _require_manual_group(self, group_id: str) -> GroupRecord:
         group = self._require_group(group_id)
         if not self._group_is_editable(group):
             raise DomainValidationError("Provider-managed groups are read-only in the operator UI.")
-        if self.directory.settings(group.group_id)["mode"] != "manual":
-            raise DomainValidationError("Rule-managed groups do not support manual changes.")
+        if not self._membership_is_editable(group):
+            raise DomainValidationError("Use the directory workflow for enrolled groups.")
         return group
 
     def _require_group(self, group_id: str) -> GroupRecord:

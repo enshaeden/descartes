@@ -26,14 +26,15 @@
     <button type="button" class="secondary-button" data-switch>Visual builder</button>
   </div>
   <div data-tree hidden></div>
-  <label>Advanced expression<textarea name="rule" maxlength="2048">{{ value }}</textarea></label>
+  <label>Advanced expression<textarea name="rule" maxlength="1000">{{ value }}</textarea></label>
   <small>Combine comparisons with AND, OR and parentheses. Fields include {{ fields|join(', ') }}.</small>
   <output role="alert"></output>
 </div>
 {% endmacro %}
-{% macro decide(id,blocked=false) %}
+{% macro decide(id,blocked=false,version=none) %}
 {% call form('decide','','line') %}
 <input type="hidden" name="id" value="{{ id }}">
+{% if version %}<input type="hidden" name="version" value="{{ version }}">{% endif %}
 <button name="decision" value="approved" {% if blocked %}disabled{% endif %}>Approve</button>
 <button name="decision" value="denied" class="secondary-button">Deny</button>
 {% endcall %}
@@ -157,14 +158,27 @@
 {% if r.status=='approved' and r.kind=='create' %}<a href="{{ url_for('portal.group',gid=r.subject) }}">View group and provisioning</a>{% endif %}
 {% if r.kind=='create' %}<p>{{ r.data.app }} / {{ r.data.resource_id }} / {{ r.data.permission }} · {{ r.data.mode }}</p>
 <p>Managers · {{ r.data.managers|join(', ') }}<br>Initial members · {{ r.data.members|join(', ') or 'None' }}</p>
-{% if r.status=='pending' %}<p>{{ r.route or 'Activation blocked. Configure a matching connector.' }}</p>{% endif %}{% endif %}
+{% if r.status=='pending' %}<p>{{ r.route or 'Activation blocked. Configure a matching connector.' }}{% if r.targets %} · {{ 'Live' if r.live_projection else 'Simulated' }} projection{% endif %}</p>{% endif %}{% endif %}
 {% if r.data.rule %}<p><code>{{ r.data.rule }}</code></p>{% endif %}
-{% if r.matches is defined %}<p>Current rule matches · {{ r.matches|join(', ') or 'None' }}</p>{% endif %}
+{% if r.initial_members is defined %}<p>Effective initial members · {{ r.initial_members|join(', ') or 'None' }}</p>{% endif %}
+{% if r.targets %}<p>Provider targets · {{ r.targets|join(', ') }}</p>{% endif %}
 {% if r.impact %}<p>Added · {{ r.impact.added|join(', ') or 'None' }}<br>Removed · {{ r.impact.removed|join(', ') or 'None' }}</p>{% endif %}
 {% if r.data.destination %}<p>Corrections · {{ r.data.destination }}</p>{% endif %}
-{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.kind=='create' and not r.route) }}{% endif %}</article>
+{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.kind=='create' and not r.route,r.version) }}{% endif %}</article>
 {% else %}No requests.{% endfor %}</section>
 <section class="panel"><h3>{{ 'Deliveries' if viewer.admin else 'Eligibility corrections' }}</h3>
+{% if view=='admin' %}
+<nav class="line" aria-label="Delivery filters">
+{% for value in ['', 'attention', 'queued', 'running', 'delivered'] %}
+<a href="{{ url_for('portal.admin',status=value) }}" {% if status==value %}aria-current="page"{% endif %}>{{ value|title or 'All' }}{% if value=='attention' %} ({{ attention }}){% endif %}</a>
+{% endfor %}
+</nav>
+<div class="line">
+{% if page>1 %}<a href="{{ url_for('portal.admin',status=status,page=page-1) }}">Previous</a>{% endif %}
+<span>{{ count }} deliveries · Page {{ page }} of {{ pages }}</span>
+{% if page<pages %}<a href="{{ url_for('portal.admin',status=status,page=page+1) }}">Next</a>{% endif %}
+</div>
+{% endif %}
 {% for j in jobs %}<div class="entry line"><span>#{{ j.id }} · {{ j.target or 'Administrator review' }} · {{ j.status }}</span>
 {% if j.result.startswith('https://') %}<a href="{{ j.result }}" rel="noreferrer">View ticket</a>{% elif j.status=='attention' %}Administrator review required{% else %}{{ j.result }}{% endif %}
 {% if view=='admin' and j.status=='attention' %}

@@ -82,8 +82,11 @@ def seed(service):
             ),
         )
         if not pending:
+            review = directory.command(admin, "review", {"id": request["request_id"]})
             directory.command(
-                admin, "decide", dict(id=request["request_id"], decision="approved")
+                admin,
+                "decide",
+                dict(id=review["id"], decision="approved", version=review["version"]),
             )
 
     group("slack", "workspace", "workspace", "admin")

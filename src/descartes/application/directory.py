@@ -354,6 +354,39 @@ class Directory:
                 return route
         return None
 
+    def creation_review(self, request_id, spec):
+        route = self.route(spec)
+        matches = sorted(
+            spec["members"]
+            if spec["mode"] == "manual"
+            else self.match(spec["mode"], spec["rule"])
+        )
+        managers = spec["managers"] if spec["mode"] in MODES[:2] else []
+        targets = sorted(
+            rule.target_id
+            for rule in self.service.iam_config.projection_rules
+            if rule.provider_id.value == route
+            and rule.permission_grant == permission(spec)
+        )
+        live_projection = any(
+            provider.value == route
+            and getattr(connector, "group_membership_client", None) is not None
+            for provider, connector in self.service.connectors.items()
+        )
+        review = {
+            "id": int(request_id),
+            "live_projection": live_projection,
+            "proposal": spec,
+            "route": route,
+            "targets": targets,
+            "matches": matches,
+            "initial_members": sorted(set(matches).union(managers)),
+        }
+        review["version"] = hashlib.sha256(
+            json.dumps(review, sort_keys=True).encode()
+        ).hexdigest()
+        return review
+
     def activate(self, gid, spec):
         require(self.validate_spec(spec) == gid, "Changed proposal.")
         route = self.route(spec)
@@ -430,6 +463,15 @@ class Directory:
         spec = json.loads(req["data"])
         if status == "approved":
             if kind == "create":
+                review = self.creation_review(req["id"], spec)
+                require(
+                    review["route"],
+                    "Activation blocked. Configure a matching provisioning target.",
+                )
+                require(
+                    data.get("version") == review["version"],
+                    "Creation review expired or missing. Review the proposal again.",
+                )
                 self.activate(gid, spec)
             elif kind == "rule":
                 require(
@@ -466,6 +508,15 @@ class Directory:
             raise
 
     def _command(self, viewer, action, data):
+        if action == "review":
+            authorize(viewer.admin)
+            req = self.one(
+                """SELECT * FROM access_requests
+                   WHERE id=? AND kind='create' AND status='pending'""",
+                data["id"],
+            )
+            require(req, "No pending creation proposal.")
+            return self.creation_review(req["id"], json.loads(req["data"]))
         if action == "decide":
             return self.decide(viewer, data)
         if action == "retry":
@@ -475,12 +526,22 @@ class Directory:
             )
             require(job, "No failed delivery.")
             if job["kind"] == "correction":
-                target = self.settings(json.loads(job["data"])["group"])["destination"]
+                # Only unattempted reports can follow a newly configured destination.
+                target = (
+                    job["target"]
+                    if job["attempts"]
+                    else self.settings(json.loads(job["data"])["group"])["destination"]
+                )
+                hook = self.webhooks.get(target)
                 require(
-                    target in self.webhooks
+                    hook is not None
                     and (
                         not job["attempts"]
-                        or getattr(self.webhooks[target], "deduplicates", False)
+                        or (
+                            getattr(hook, "deduplicates", False)
+                            and json.loads(job["data"]).get("_destination_id")
+                            == getattr(hook, "destination_id", target)
+                        )
                     ),
                     "Verify the external ticket first.",
                 )
@@ -642,22 +703,24 @@ class Directory:
         grant = permission(binding)
         route = binding["route"]
         if route in self.connectors:
-            connector = self.connectors[route]
-            if route == "simulated" and all(
-                connector.read_access(u.user_id, grant)
-                == (
-                    u.status.value == "active"
-                    and grant in self.service._effective_permission_set(u.user_id)
-                )
+            # Record intent locally. Remote reads belong outside the write transaction.
+            subjects = sorted(
+                u.user_id
                 for u in self.store.list_users()
+                if u.status.value == "active"
+                and grant in self.service._effective_permission_set(u.user_id)
+            )
+            previous = self.one(
+                """SELECT status,data FROM deliveries WHERE kind='application'
+                   AND target=? ORDER BY id DESC LIMIT 1""",
+                gid,
+            )
+            if previous and (
+                previous["status"] != "delivered"
+                or json.loads(previous["data"]).get("subjects") == subjects
             ):
                 return
-            if not self.one(
-                """SELECT id FROM deliveries WHERE kind='application' AND target=?
-                             AND status IN ('queued','running','attention')""",
-                gid,
-            ):
-                self.enqueue("application", gid, {})
+            self.enqueue("application", gid, {"subjects": subjects})
             return
         for rule in self.service.iam_config.projection_rules:
             if rule.permission_grant == grant and rule.provider_id.value == route:
@@ -688,19 +751,36 @@ class Directory:
 
     def refresh(self):
         with self.store.transaction():
-            for row in self.rows("SELECT group_id FROM enrollment"):
-                gid = row["group_id"]
-                before = self.members(gid)
-                self.reconcile(gid)
-                if before != self.members(gid):
-                    self.audit("directory", "ENROLLMENT_UPDATED", gid)
+            self.refresh_enrollments()
+
+    def refresh_enrollments(self):
+        """Recompute eligibility inside the caller's transaction."""
+        for row in self.rows("SELECT group_id FROM enrollment"):
+            gid = row["group_id"]
+            before = self.members(gid)
+            self.reconcile(gid)
+            if before != self.members(gid):
+                self.audit("directory", "ENROLLMENT_UPDATED", gid)
 
     def deliver(self, job):
         if job["kind"] == "correction":
             hook = self.webhooks.get(job["target"])
             if not hook:
                 raise Invalid("Missing ticket destination.")
-            return hook(json.loads(job["data"]), str(job["id"]))
+            report = json.loads(job["data"])
+            identity = getattr(hook, "destination_id", job["target"])
+            if job["attempts"]:
+                require(
+                    report.pop("_destination_id", None) == identity
+                    and getattr(hook, "deduplicates", False),
+                    "Verify the original ticket destination.",
+                )
+            else:
+                self.db.execute(
+                    "UPDATE deliveries SET data=? WHERE id=?",
+                    (json.dumps({**report, "_destination_id": identity}), job["id"]),
+                )
+            return hook(report, str(job["id"]))
         binding = self.one(
             "SELECT * FROM group_bindings WHERE group_id=?", job["target"]
         )
@@ -715,8 +795,40 @@ class Directory:
                 connector.set_access(uid, grant, desired, f"{job['id']}:{uid}")
         return "Simulated" if binding["route"] == "simulated" else "Confirmed"
 
+    def check_drift(self):
+        """Probe settled connectors without holding a SQLite write lock."""
+        for binding in self.rows("SELECT * FROM group_bindings"):
+            connector = self.connectors.get(binding["route"])
+            if connector is None:
+                continue
+            job = self.one(
+                """SELECT * FROM deliveries WHERE kind='application' AND target=?
+                   ORDER BY id DESC LIMIT 1""",
+                binding["group_id"],
+            )
+            if job.get("status") != "delivered":
+                continue
+            desired = set(json.loads(job["data"]).get("subjects", []))
+            grant = permission(binding)
+            try:
+                if all(
+                    connector.read_access(u.user_id, grant) == (u.user_id in desired)
+                    for u in self.store.list_users()
+                ):
+                    continue
+            except (OSError, ValueError, Invalid, KeyError, RuntimeError):
+                # Let the normal delivery retry and attention policy handle the failure.
+                pass
+            self.db.execute(
+                """INSERT INTO deliveries(kind,target,data,status)
+                   SELECT kind,target,data,'queued' FROM deliveries WHERE id=?
+                   AND id=(SELECT max(id) FROM deliveries WHERE kind='application' AND target=?)""",
+                (job["id"], binding["group_id"]),
+            )
+
     def work(self):
         self.refresh()
+        self.check_drift()
         now = int(time.time())
         self.db.execute(
             """UPDATE deliveries SET status='attention' WHERE status='running'
@@ -740,7 +852,7 @@ class Directory:
                 safe = job["kind"] != "correction" or getattr(
                     self.webhooks.get(job["target"]), "deduplicates", False
                 )
-                status = "queued" if safe and job["attempts"] < 2 else "attention"
+                status = "queued" if safe and job["attempts"] == 0 else "attention"
                 result = "Delivery unconfirmed"
             with self.store.transaction():
                 self.db.execute(

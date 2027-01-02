@@ -177,13 +177,10 @@ def requests_for_viewer():
             else viewer.admin
         )
         if row["kind"] == "create" and row["status"] == "pending":
-            row["route"] = d.route(row["data"])
-            spec = row["data"]
-            if spec["mode"] != "manual":
-                try:
-                    row["matches"] = sorted(d.match(spec["mode"], spec["rule"]))
-                except IdentityLifecycleError:
-                    row["route"] = None
+            try:
+                row.update(d.creation_review(row["id"], row["data"]))
+            except IdentityLifecycleError:
+                row["route"] = None
         if row["kind"] == "rule" and row["status"] == "pending":
             row["impact"] = d.preview(row["subject"], row["data"]["rule"])
     return result
@@ -214,6 +211,16 @@ def admin():
         x["name"]: x["value"]
         for x in d.rows("SELECT * FROM portal_settings WHERE kind='route'")
     }
+    page = max(1, request.args.get("page", 1, type=int))
+    status = request.args.get("status", "")
+    if status not in ("", "attention", "running", "queued", "delivered"):
+        abort(400, "Invalid delivery status.")
+    attention = d.one("SELECT count(*) n FROM deliveries WHERE status='attention'")["n"]
+    count = d.one(
+        "SELECT count(*) n FROM deliveries WHERE ?='' OR status=?", status, status
+    )["n"]
+    pages = max(1, (count + 99) // 100)
+    page = min(page, pages)
     return render(
         "admin",
         "Administration",
@@ -221,8 +228,18 @@ def admin():
         alerts=alerts,
         routes=routes,
         jobs=d.rows(
-            "SELECT * FROM deliveries ORDER BY status='attention' DESC,id DESC LIMIT 100"
+            """SELECT id,kind,target,status,result,json_remove(data,'$._destination_id') data
+               FROM deliveries WHERE ?='' OR status=?
+               ORDER BY status='attention' DESC,id DESC LIMIT 100 OFFSET ?""",
+            status,
+            status,
+            (page - 1) * 100,
         ),
+        page=page,
+        pages=pages,
+        status=status,
+        attention=attention,
+        count=count,
         items=[r for r in requests_for_viewer() if r["status"] == "pending"],
     )
 
@@ -232,7 +249,6 @@ def search():
     return {"results": directory().store.search_directory(request.args.get("q", ""))}
 
 
-@portal.post("/api/v1/directory/<action>")
 @portal.post("/directory/actions/<action>")
 def execute(action):
     api = request.path.startswith("/api/")
@@ -302,3 +318,28 @@ def execute(action):
     if action in ("route", "retry"):
         return redirect(url_for("portal.admin"))
     return redirect(url_for("portal.requests_page"))
+
+
+# Concrete routes let OpenAPI validate each command's body independently.
+for action in (
+    "join",
+    "remove",
+    "review",
+    "decide",
+    "create",
+    "configure",
+    "preview",
+    "publish",
+    "parse",
+    "matches",
+    "correct",
+    "route",
+    "retry",
+):
+    portal.add_url_rule(
+        f"/api/v1/directory/{action}",
+        endpoint=f"api_{action}",
+        view_func=execute,
+        methods=["POST"],
+        defaults={"action": action},
+    )

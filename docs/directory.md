@@ -42,7 +42,7 @@ For Descartes rules, the default `direct` policy lets managers publish. Under `r
 
 ## Routes and connectors
 
-Send JSON to `POST /api/v1/directory/{action}`. Browser equivalents use `/directory/actions/{action}`, form encoding and a session CSRF token. Repeat fields for multi-select lists. Search with `GET /api/v1/directory?q=example`.
+Send JSON to `POST /api/v1/directory/{action}`. The review endpoint is for API clients. The browser loads the same review automatically. Browser forms use `/directory/actions/{action}`, form encoding and a session CSRF token. Repeat fields for multi-select lists. Search with `GET /api/v1/directory?q=example`.
 
 | Action | Fields and effect |
 | --- | --- |
@@ -51,7 +51,8 @@ Send JSON to `POST /api/v1/directory/{action}`. Browser equivalents use `/direct
 | configure | Send group_id and the complete managers list. Optional keep retains outgoing managers in manual groups. Set destination, policy and administrator minimum where applicable. Policy values are direct, review and admin. |
 | preview, publish | Use group_id and rule. Include the preview version when publishing. Stale previews are rejected. |
 | parse, matches | Send rule to inspect the parsed expression or matching names without changing membership. |
-| decide | Send id and decision, either approved or denied. Group managers decide joins. Administrators decide creation and rule review. |
+| review | Administrators send a pending creation request ID in `id`. Inspect the proposal, route, provider targets, matches and initial members. Save the returned `version`. |
+| decide | Send `id` and `decision` (`approved` or `denied`). Creation approval also requires the current review `version`. Group managers decide joins. Administrators decide creation and rule review. |
 | correct | Supply group_id and details. The worker sends the report to the assigned destination. |
 | route | Administrators set app and route for new groups. Options are simulated, okta and entra. |
 | retry | Administrators send a failed delivery id. Ambiguous ticket attempts require a destination that deduplicates requests. |
@@ -68,8 +69,16 @@ Manual groups accept explicit members. Descartes rules use the mode `descartes` 
 
 The visual builder and advanced editor use the same grammar. Compare `user_id`, `name`, `email`, `department`, `manager`, `role` or any optional profile field with a double-quoted string. Comparisons support `=`, `!=` and `CONTAINS` and ignore case. A missing field never matches, even with `!=`. Parentheses override the default precedence of `AND` before `OR`. Expressions are limited to 1,000 characters. `matches` returns names for the expression alone. `preview` includes managers and reports the membership changes by user ID.
 
+The administrator must review again if the route, targets or initial member list changes before approval. The request remains pending. Denial does not require a review version. Refresh an older Admin tab before approving.
+
 Approval pins the provisioning route to that binding. Simulated grants stay in SQLite. GitLab, AWS and Slack catalog entries are examples. No direct live application connector is bundled. Identity routes need an exact permission mapping in the existing projection rules. Provider group confirmation establishes membership only. The existing optional live Okta path remains subject to its original configuration.
 
 ## Ticket delivery
 
 Configure the same named destinations on the app and worker. An example value for `DESCARTES_TICKET_DESTINATIONS` is `{"IT":{"url":"https://tickets.example.invalid/corrections","deduplicates":true}}`. Only declare deduplication if the receiver honors the Idempotency-Key header. The worker sends group, user and details as JSON over HTTPS without redirects. It expects a successful JSON response containing an HTTPS url. Missing or unconfirmed deliveries appear under Admin for follow-up. A ticket never grants access.
+
+Admin shows 100 deliveries per page. Use the status filters and the total **Attention** count to find unresolved reports. Before the first attempt, setting a missing destination lets an administrator retry. After an attempt, retries use the original destination and idempotency key. A changed URL under the same destination name blocks retries. Verify uncertain reports directly with the original ticket system.
+
+## Operator compatibility
+
+For groups with enrollment settings, use the directory for membership changes. Legacy operator forms and JSON membership endpoints can still edit unmanaged manual groups. The operator detail page distinguishes metadata editing from membership editing. Each person appears once with all membership sources. Canonical profile changes recompute local eligibility in the same transaction. The worker delivers changes to external systems asynchronously.
