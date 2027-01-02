@@ -170,9 +170,10 @@
 {% if r.data.rule %}<p><code>{{ r.data.rule }}</code></p>{% endif %}
 {% if r.initial_members is defined %}<p>Effective initial members · {{ r.initial_members|join(', ') or 'None' }}</p>{% endif %}
 {% if r.targets %}<p>Provider targets · {{ r.targets|join(', ') }}</p>{% endif %}
+{% if r.preview_error %}<p role="alert">Approval blocked. {{ r.preview_error }} An administrator must deny this proposal before the requester can submit a corrected rule.</p>{% endif %}
 {% if r.impact %}<p>Added · {{ r.impact.added|join(', ') or 'None' }}<br>Removed · {{ r.impact.removed|join(', ') or 'None' }}</p>{% endif %}
 {% if r.data.destination %}<p>Corrections · {{ r.data.destination }}</p>{% endif %}
-{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.kind=='create' and not r.route,r.version) }}{% endif %}</article>
+{% if r.status=='pending' and r.allowed %}{{ decide(r.id,r.preview_error or (r.kind=='create' and not r.route),r.version) }}{% endif %}</article>
 {% else %}No requests.{% endfor %}</section>
 <section class="panel"><h3>{{ 'Deliveries' if viewer.admin else 'Eligibility corrections' }}</h3>
 {% if view=='admin' %}

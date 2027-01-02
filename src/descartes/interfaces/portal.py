@@ -191,7 +191,10 @@ def requests_for_viewer():
             except IdentityLifecycleError:
                 row["route"] = None
         if row["kind"] == "rule" and row["status"] == "pending":
-            row["impact"] = d.preview(row["subject"], row["data"]["rule"])
+            try:
+                row["impact"] = d.preview(row["subject"], row["data"]["rule"])
+            except IdentityLifecycleError as exc:
+                row["preview_error"] = str(exc)
     return result
 
 

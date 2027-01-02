@@ -863,3 +863,57 @@ def test_legacy_local_membership_cannot_override_provider(directory, portal_clie
         gid
         not in portal_client.get("/directory/users/jane", headers=ADMIN_HEADERS).text
     )
+
+
+def test_legacy_pending_rule_only_blocks_its_own_approval(directory, portal_client):
+    import re
+
+    d = directory
+    activate(d, mode="descartes", rule='department = "IT"')
+    d.command(
+        ADMIN,
+        "configure",
+        dict(group_id=GID, managers=["jill", "sun"], policy="review"),
+    )
+    # Simulate a proposal saved before the limit dropped from 2,048 to 1,000.
+    legacy = d.submit(
+        JILL, "rule", GID, dict(rule='title = "' + "x" * 1010 + '"', version="old")
+    )
+    sun = Viewer("sun", "sun")
+    draft = dict(group_id=GID, rule='department = "Support"')
+    preview = d.command(sun, "preview", draft)
+    valid = d.command(sun, "publish", dict(**draft, version=preview["version"]))
+
+    for path in ("/admin", "/directory/requests"):
+        page = portal_client.get(path, headers=ADMIN_HEADERS)
+        assert page.status_code == 200
+        articles = re.findall(r"<article.*?</article>", page.text, re.S)
+        blocked = next(x for x in articles if f"#{legacy['request_id']} ·" in x)
+        assert "Limit rules to 1000 characters." in blocked
+        assert 'value="approved" disabled' in blocked
+        assert 'value="denied" class="secondary-button">Deny' in blocked
+        other = next(x for x in articles if f"#{valid['request_id']} ·" in x)
+        assert "Added · jac" in other and 'value="approved" disabled' not in other
+
+    with pytest.raises(DomainValidationError, match="1000"):
+        d.command(ADMIN, "decide", dict(id=legacy["request_id"], decision="approved"))
+    d.command(ADMIN, "decide", dict(id=legacy["request_id"], decision="denied"))
+    d.command(ADMIN, "decide", dict(id=valid["request_id"], decision="approved"))
+    assert d.settings(GID)["rule"] == draft["rule"]
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, None, [], {}])
+def test_ticket_deduplication_requires_boolean(value):
+    from descartes.infrastructure.connectors.tickets import TicketWebhook
+
+    with pytest.raises(ValueError, match="deduplicates"):
+        TicketWebhook("https://tickets.example.invalid", deduplicates=value)
+
+
+def test_ticket_deduplication_is_opt_in():
+    from descartes.infrastructure.connectors.tickets import TicketWebhook
+
+    url = "https://tickets.example.invalid"
+    assert TicketWebhook(url).deduplicates is False
+    for enabled in (False, True):
+        assert TicketWebhook(url, deduplicates=enabled).deduplicates is enabled
